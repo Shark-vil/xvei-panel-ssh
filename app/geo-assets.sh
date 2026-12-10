@@ -52,7 +52,7 @@ for dir do
     exit 2
   fi
   if [ "$(stat -Lc %s -- "$path")" -gt "$limit" ]; then
-    printf 'Размер файла превышает 64 МБ: %s\n' "$path" >&2
+    printf 'Размер файла превышает %s МБ: %s\n' "$((limit / 1024 / 1024))" "$path" >&2
     exit 2
   fi
   case "$action" in

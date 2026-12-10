@@ -90,7 +90,10 @@ test('geodata index handles binary transport, cache refresh, and separation betw
   assert.deepEqual(geoTags(Buffer.concat([entry('Ru'), entry('PRIVATE'), entry('RU')])), ['private', 'ru']);
   assert.throws(() => geoTags(Buffer.from([10, 4, 10, 4, 1])));
   const directory = await mkdtemp(join(tmpdir(), 'xvei-geo-test-'));
-  let contents = entry('First');
+  // Unknown length-delimited protobuf field with a 65 MiB payload.
+  const padding = Buffer.alloc(65 * 1024 * 1024 + 5);
+  padding.set([26, 128, 128, 192, 32]);
+  let contents = Buffer.concat([entry('First'), padding]);
   let downloads = 0;
   const session = { observed: 'fixture-key', client: { exec(command, callback) {
     const stream = new EventEmitter();

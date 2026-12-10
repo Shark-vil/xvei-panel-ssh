@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import { execute } from './ssh.mjs';
 
 const script = (await readFile(new URL('./geo-assets.sh', import.meta.url), 'utf8')).replaceAll('\r\n', '\n');
-const maxBytes = 64 * 1024 * 1024;
+const maxBytes = 256 * 1024 * 1024;
 const validName = name => typeof name === 'string' && name.length <= 180 &&
   /^(?:[\w.-]+\/)*[\w.-]+\.dat$/i.test(name) && !name.split('/').some(part => part === '.' || part === '..');
 const validTag = tag => typeof tag === 'string' && /^[a-z0-9_.+-]{1,160}$/i.test(tag);
