@@ -2,6 +2,8 @@
 
 A local Electron client for managing installed proxy/VPN services over SSH. No server agent and no XVEI installation required.
 
+[XVEI installer](https://github.com/Shark-vil/xvei-xray-easy-install-script) sets up Xray and companion proxy/VPN services on a Linux VPS. With XVEI installed, the panel adds a tab for managing XVEI connections over SSH.
+
 ## Screenshots
 
 | Server overview | Xray config editor |
