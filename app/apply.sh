@@ -55,6 +55,7 @@ hash() { sha256sum -- "$1" | cut -d ' ' -f 1; }
 [ "$(hash "$file")" = "$arg" ] || fail 'Конфигурация изменилась на сервере. Загрузите её заново.'
 
 stage=''
+vpn_stage=''
 rollback_pending=0
 backup=''
 keep_backup=0
@@ -90,6 +91,7 @@ cleanup() {
   fi
   if [ -n "$backup" ] && [ "$keep_backup" = 0 ]; then rm -f -- "$backup"; fi
   [ -z "$stage" ] || rm -f -- "$stage"
+  if [ -n "$vpn_stage" ]; then rm -f -- "$vpn_stage/$name"; rmdir -- "$vpn_stage"; fi
   exit "$exit_code"
 }
 
@@ -126,6 +128,10 @@ else
       fi ;;
     hysteria|turnable)
       printf '%s\n' 'Синтаксис проверен в панели. Проверка запуска выполняется при применении к работающей службе.' ;;
+    wireguard|amneziawg)
+      vpn_stage=$(mktemp -d "$directory/.panel-vpn.XXXXXXXX")
+      cp -- "$stage" "$vpn_stage/$name"
+      "$bin" strip "$vpn_stage/$name" >/dev/null ;;
     *) fail 'Служба не поддерживается.' ;;
   esac
 fi
@@ -136,6 +142,10 @@ if [ "$op" = validate ]; then
 fi
 
 if unit_active; then was_active=1; fi
+if [ "$was_active" = 1 ] && { [ "$service" = wireguard ] || [ "$service" = amneziawg ]; } &&
+   grep -Eiq '^[[:space:]]*SaveConfig[[:space:]]*=[[:space:]]*true([[:space:]]*(#.*)?)?$' "$file" "$stage"; then
+  fail 'SaveConfig = true перезаписывает файл при остановке VPN. Остановите службу, перечитайте конфигурацию и повторите применение.'
+fi
 backup=$(mktemp "$backupdir/$(date -u +%Y%m%dT%H%M%SZ)-XXXXXXXX")
 cat -- "$file" > "$backup"
 [ "$(hash "$backup")" = "$arg" ] && [ "$(hash "$file")" = "$arg" ] ||

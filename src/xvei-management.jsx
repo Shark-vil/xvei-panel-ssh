@@ -1,0 +1,178 @@
+import React, { useEffect, useState } from 'react';
+import { Cable, Copy, Plus, RefreshCw, Shield, Trash2 } from 'lucide-react';
+import { Modal } from './dialogs.jsx';
+
+const api = window.panel;
+const inbounds = {
+  'vless-tls': 'VLESS TLS', 'vless-ws': 'VLESS WebSocket', 'vless-xhttp-reality': 'VLESS XHTTP REALITY',
+  'vless-xhttp-tls': 'VLESS XHTTP TLS', 'trojan-tcp': 'Trojan TCP', 'trojan-ws': 'Trojan WebSocket',
+  'vmess-ws': 'VMess WebSocket', shadowsocks: 'Shadowsocks', hysteria2: 'Hysteria 2', naive: 'NaïveProxy',
+  turnable: 'Turnable', 'vless-xdns': 'XDNS'
+};
+const ports = { 'vless-xhttp-reality': 8443, shadowsocks: 5465, hysteria2: 443, naive: 8443, turnable: 56000 };
+const ciphers = ['2022-blake3-aes-128-gcm', '2022-blake3-aes-256-gcm', '2022-blake3-chacha20-poly1305',
+  'aes-128-gcm', 'aes-256-gcm', 'chacha20-ietf-poly1305'];
+const vpnNames = { amneziawg: 'AmneziaWG', 'wireguard-wss': 'WireGuard over WSS' };
+const titles = { 'add-inbound': 'Добавить подключение XVEI', 'inbound-mode': 'Маршрутизация службы', enable: 'Включить VPN',
+  port: 'Изменить публичный порт', 'add-client': 'Добавить клиента', disable: 'Отключить VPN',
+  'revoke-client': 'Отозвать клиента', config: 'Конфигурация клиента', link: 'Ссылка клиента', command: 'Команда wstunnel',
+  'remove-inbound': 'Удалить подключение XVEI', 'inbound-links': 'Клиентские ссылки XVEI' };
+const reads = ['config', 'link', 'command', 'inbound-links'];
+
+export function XveiManagement({ id, capabilities, problem, hasDraft, onMutation, onBusy, report }) {
+  const [dialog, setDialog] = useState(null);
+  const [output, setOutput] = useState('');
+  const [form, setForm] = useState({});
+  const [modes, setModes] = useState([]);
+  const [selected, setSelected] = useState('');
+  const [clients, setClients] = useState([]);
+  const [error, setError] = useState('');
+  const [busy, setBusy] = useState(false);
+
+  async function loadVpn(mode) {
+    if (!capabilities?.vpn) return;
+    const summary = await api.xveiAction(id, 'vpn-summary');
+    setModes(summary);
+    setClients(mode && summary.some(item => item.kind === mode && item.enabled) ?
+      await api.xveiAction(id, 'list', { kind: mode }) : []);
+  }
+
+  useEffect(() => {
+    let current = true;
+    if (capabilities?.vpn) api.xveiAction(id, 'vpn-summary').then(result => {
+      if (current) setModes(result);
+    }).catch(error => { if (current) setError(error.message); });
+    return () => { current = false; };
+  }, [id, capabilities?.vpn]);
+
+  function open(action, fields = {}) {
+    setError('');
+    setOutput('');
+    setForm(fields);
+    setDialog(action);
+  }
+  const field = key => event => setForm(previous => ({ ...previous, [key]: event.target.value }));
+  const modeInput = <label>Маршрутизация<select value={form.mode || 'xray'} onChange={field('mode')}>
+    <option value="xray">Через Xray</option><option value="native">Напрямую</option>
+  </select></label>;
+
+  async function submit(event) {
+    event.preventDefault();
+    if (busy) return;
+    const readOnly = reads.includes(dialog);
+    if (!readOnly && hasDraft()) { setError('Сначала примените или сбросьте черновики конфигурации сервера.'); return; }
+    setBusy(true);
+    setError('');
+    if (!readOnly) onBusy(true);
+    try {
+      const result = await api.xveiAction(id, dialog, form);
+      if (readOnly) setOutput(result.trim() || 'Результат пуст.');
+      else {
+        setDialog(null);
+        await onMutation();
+        report('Настройки XVEI обновлены', 'success');
+        if (!['add-inbound', 'inbound-mode', 'remove-inbound'].includes(dialog)) await loadVpn(selected);
+      }
+    } catch (error) {
+      setError(error.message);
+      if (!readOnly) await onMutation();
+    } finally { setBusy(false); if (!readOnly) onBusy(false); }
+  }
+
+  if (!capabilities) return <p className="banner warning">{problem || 'Совместимый XVEI не обнаружен. Доступные службы можно настроить в их вкладках.'}</p>;
+  const inbound = dialog === 'add-inbound';
+  const kind = form.kind;
+  return <div className="forms">
+    {error && !dialog && <p className="banner error" role="alert">{error}</p>}
+    <section className="data-card">
+      <div className="section-toolbar"><h3><Cable size={17} />Подключения XVEI</h3>
+        <button disabled={busy || !capabilities.inbound} onClick={() => open('add-inbound', { kind: 'vless-tls', mode: 'xray' })}><Plus size={16} />Добавить подключение</button>
+      </div>
+      {!capabilities.inbound && <p className="muted">Для добавления подключений нужен настроенный XVEI.</p>}
+      {Object.entries(capabilities.owned || {}).map(([tag, kind]) => {
+        const service = capabilities.existing?.[kind];
+        return <div className="data-row" key={tag}>
+          <span><strong>{tag}</strong><small>{inbounds[kind] || kind}{service?.tag === tag ? ' · ' + service.mode : ''}</small></span>
+          {service?.tag === tag && <button disabled={busy} onClick={() => open('inbound-mode', service)}>Изменить режим</button>}
+          <button disabled={busy} onClick={() => open('inbound-links', { tag })}>Ссылки</button>
+          <button disabled={busy} className="icon-button danger-text" aria-label={'Удалить ' + tag} title="Удалить подключение"
+            onClick={() => open('remove-inbound', { tag })}><Trash2 size={15} /></button>
+        </div>;
+      })}
+    </section>
+    <section className="data-card">
+      <div className="section-toolbar"><h3><Shield size={17} />VPN</h3>
+        {capabilities.vpn && <button disabled={busy} onClick={() => loadVpn(selected).catch(error => setError(error.message))}><RefreshCw size={15} />Обновить</button>}
+      </div>
+      {!capabilities.vpn && <p className="muted">Для AmneziaWG и WireGuard over WSS нужна версия XVEI с командой vpn.</p>}
+      {modes.map(mode => <div key={mode.kind}>
+        <div className="data-row"><span><strong>{vpnNames[mode.kind]}</strong><small>{mode.enabled ? mode.detail : 'Отключён'}</small></span>
+          {mode.enabled ? <>
+            <button disabled={busy} onClick={() => { setSelected(mode.kind); setClients([]); loadVpn(mode.kind).catch(error => setError(error.message)); }}>Клиенты</button>
+            <button disabled={busy} onClick={() => open('port', mode)}>Порт</button>
+            <button disabled={busy} className="danger-text" onClick={() => open('disable', mode)}>Отключить</button>
+          </> : <button disabled={busy} onClick={() => open('enable', { kind: mode.kind, port: mode.kind === 'amneziawg' ? 51820 : 8443 })}>Включить</button>}
+        </div>
+        {mode.enabled && selected === mode.kind && <div className="detail-body">
+          <div className="inline">
+            <button disabled={busy} onClick={() => open('add-client', mode)}><Plus size={15} />Клиент</button>
+            {mode.kind === 'wireguard-wss' && <button disabled={busy} onClick={() => open('command', mode)}>Команда wstunnel</button>}
+          </div>
+          {clients.map(client => <div key={client.name} className="data-row">
+            <span>{client.name}<small>{client.ip}</small></span>
+            <button disabled={busy} onClick={() => open('config', { ...mode, client: client.name })}>Конфиг</button>
+            <button disabled={busy} onClick={() => open('link', { ...mode, client: client.name })}>Ссылка</button>
+            <button disabled={busy} className="icon-button danger-text" title="Отозвать клиента" aria-label="Отозвать клиента"
+              onClick={() => open('revoke-client', { ...mode, client: client.name })}><Trash2 size={15} /></button>
+          </div>)}
+        </div>}
+      </div>)}
+    </section>
+    {dialog && <Modal title={titles[dialog]} wide={Boolean(output)} onClose={() => { if (!busy) { setDialog(null); setOutput(''); } }}>
+      <form className="profile-form" onSubmit={submit}>
+        <fieldset disabled={busy}>
+          {inbound && <>
+            <label>Тип подключения<select value={kind} onChange={event => {
+              const next = event.target.value;
+              setForm(previous => ({ ...previous, kind: next, port: ports[next] || '',
+                dest: next === 'vless-xhttp-reality' ? 'www.microsoft.com:443' : '', method: ciphers[0] }));
+            }}>{Object.entries(inbounds).filter(([id]) => id !== 'vless-xdns' || capabilities.xdns)
+              .map(([id, label]) => <option value={id} key={id}>{label}</option>)}</select></label>
+            <label>Тег<input value={form.tag || ''} onChange={field('tag')} placeholder="По умолчанию XVEI" /></label>
+            {['vless-xhttp-reality', 'turnable'].includes(kind) && <label>{kind === 'turnable' ? 'Ссылка или ID звонка VK' : 'Назначение REALITY'}
+              <input value={form.dest || ''} onChange={field('dest')} required /></label>}
+            {kind === 'shadowsocks' && <label>Шифр<select value={form.method} onChange={field('method')}>{ciphers.map(cipher => <option key={cipher}>{cipher}</option>)}</select></label>}
+            {['hysteria2', 'naive', 'turnable'].includes(kind) && modeInput}
+            {kind === 'vless-xdns' && <>
+              <label>Делегируемый поддомен<input value={form.domain || ''} onChange={field('domain')} required /></label>
+              <label>Имя DNS-сервера<input value={form.nameserver || ''} onChange={field('nameserver')} required /></label>
+              <label>Публичный IPv4<input value={form.publicIp || ''} onChange={field('publicIp')} required /></label>
+              <label>Локальный IPv4 для UDP 53<input value={form.listen || ''} onChange={field('listen')} placeholder="Публичный IPv4" /></label>
+            </>}
+            <p className="muted">XVEI применит подключение сразу и при необходимости перезапустит службы.</p>
+          </>}
+          {dialog === 'inbound-mode' && <><p>{form.tag}</p>{modeInput}</>}
+        {dialog === 'remove-inbound' && <p>Удалить «{form.tag}» на этом сервере? XVEI применит изменение сразу.</p>}
+          {(dialog === 'enable' || dialog === 'port' || inbound && ports[kind]) &&
+            <label>Публичный порт<input type="number" min="1" max="65535" value={form.port || ''} onChange={field('port')} required /></label>}
+          {dialog === 'enable' && <>
+            <label>{kind === 'wireguard-wss' ? 'DNS-имя для WSS' : 'DNS-имя или IPv4'}<input value={form.host || ''} onChange={field('host')} required /></label>
+            {kind === 'wireguard-wss' && <label>Email для сертификата<input type="email" value={form.email || ''} onChange={field('email')} /></label>}
+            <p className="muted">XVEI настроит VPN на этом сервере.</p>
+          </>}
+          {dialog === 'add-client' && <label>Имя клиента<input required value={form.client || ''} onChange={field('client')} /></label>}
+          {dialog === 'disable' && <p>Отключить {vpnNames[kind]} и отозвать всех его клиентов?</p>}
+          {dialog === 'revoke-client' && <p>Отозвать клиента «{form.client}»?</p>}
+          {dialog === 'port' && <p className="muted">После изменения порта экспортируйте клиентские профили заново.</p>}
+          {output && <pre className="output">{output}</pre>}
+          {error && <p className="banner error" role="alert">{error}</p>}
+          <div className="dialog-actions">
+            <button type="button" onClick={() => { setDialog(null); setOutput(''); }}>{output ? 'Закрыть' : 'Отмена'}</button>
+            {output ? <button type="button" onClick={() => api.copy(output).then(() => report('Скопировано', 'success')).catch(report)}><Copy size={15} />Копировать</button> :
+              <button className="primary">{busy ? 'Выполняется…' : reads.includes(dialog) ? 'Показать' : 'Подтвердить'}</button>}
+          </div>
+        </fieldset>
+      </form>
+    </Modal>}
+  </div>;
+}

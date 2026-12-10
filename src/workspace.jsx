@@ -1,15 +1,17 @@
 import React, { lazy, Suspense, useEffect, useMemo, useRef, useState } from 'react';
 import { Activity, ArrowRight, BookOpen, Cable, Check, ChevronRight, CircleEllipsis, Clock3, FileCode2,
-  GitCompareArrows, LoaderCircle, Lock, Network, Play, RefreshCw, RotateCcw, Save, Server, Square, SquareTerminal, Waves } from 'lucide-react';
+  GitCompareArrows, LoaderCircle, Lock, Network, Play, Plus, RefreshCw, RotateCcw, Save, Server, Square, SquareTerminal, Waves } from 'lucide-react';
 import { diffLines } from 'diff';
 import { inspectConfig } from '../app/config.mjs';
 import { Modal } from './dialogs.jsx';
 import { XrayForms } from './xray-forms.jsx';
+import { XveiManagement } from './xvei-management.jsx';
 
 const api = window.panel;
 const Editor = lazy(() => import('./editor.jsx').then(module => ({ default: module.Editor })));
 const Terminal = lazy(() => import('./terminal.jsx').then(module => ({ default: module.Terminal })));
-const icons = { xray: Network, xdns: Cable, hysteria: Waves, naive: Network, turnable: CircleEllipsis };
+const icons = { xray: Network, xdns: Cable, hysteria: Waves, naive: Network, turnable: CircleEllipsis,
+  wireguard: Cable, amneziawg: Cable };
 const statuses = { active: 'Работает', inactive: 'Остановлена', failed: 'Ошибка', activating: 'Запуск', deactivating: 'Остановка',
   running: 'Работает', exited: 'Остановлена', created: 'Создана', restarting: 'Перезапуск', dead: 'Ошибка', paused: 'Приостановлена' };
 const statusLabel = service => statuses[service.state] || service.state || 'Неизвестно';
@@ -22,7 +24,17 @@ export function Workspace({ profile, dark, report, visible, connected, markDirty
   const [scanned, setScanned] = useState(false);
   const [error, setError] = useState('');
   const [withTerminal, setWithTerminal] = useState(false);
+  const [capabilities, setCapabilities] = useState(null);
+  const [xveiError, setXveiError] = useState('');
+  const [xveiBusy, setXveiBusy] = useState(false);
+  const [revision, setRevision] = useState(0);
+  const drafts = useRef(new Set());
   const scanning = useRef(false);
+  const recordDraft = React.useCallback((id, service, dirty) => {
+    if (dirty) drafts.current.add(service);
+    else drafts.current.delete(service);
+    markDirty(id, service, dirty);
+  }, [markDirty]);
 
   async function refresh() {
     if (scanning.current) return;
@@ -30,10 +42,14 @@ export function Workspace({ profile, dark, report, visible, connected, markDirty
     setLoading(true);
     setError('');
     try {
-      const found = await api.inventory(profile.id);
+      const [found, xvei] = await Promise.all([api.inventory(profile.id), api.xveiCapabilities(profile.id)
+        .then(value => ({ value, error: '' }), error => ({ value: null, error: error.message }))]);
       setServices(found);
+      setCapabilities(xvei.value);
+      setXveiError(xvei.error);
       setScanned(true);
-      if (!found.some(service => service.id === screen) && screen !== 'ssh') setScreen('overview');
+      setRevision(current => current + 1);
+      setScreen(current => ['ssh', 'xvei'].includes(current) || found.some(service => service.id === current) ? current : 'overview');
     } catch (error) { setError(error.message); }
     finally { scanning.current = false; setLoading(false); }
   }
@@ -47,17 +63,20 @@ export function Workspace({ profile, dark, report, visible, connected, markDirty
   return <div className="workspace">
     <div className="workspace-heading">
       <div className="workspace-identity"><div className="workspace-icon"><Server size={25} /></div><div><h1>{profile.label}</h1><p>{profile.username}@{profile.host}:{profile.port} <span>·</span> SSH</p></div></div>
-      <button onClick={() => void refresh()} disabled={loading} title="Обновить список служб"><RefreshCw size={17} className={loading ? 'spin' : ''} /><span>Обновить</span></button>
+      <button onClick={() => void refresh()} disabled={loading || xveiBusy} title="Обновить список служб"><RefreshCw size={17} className={loading ? 'spin' : ''} /><span>Обновить</span></button>
     </div>
     <nav className="workspace-nav" aria-label="Управление сервером">
-      <button className={screen === 'overview' ? 'active' : ''} onClick={() => setScreen('overview')}><Activity size={17} />Обзор</button>
+      <button className={screen === 'overview' ? 'active' : ''} disabled={xveiBusy} onClick={() => setScreen('overview')}><Activity size={17} />Обзор</button>
       {services.map(service => { const Icon = icons[service.kind]; return <button key={service.id} className={screen === service.id ? 'active' : ''}
-        title={service.label} onClick={() => open(service)}><Icon size={16} />{service.name}{services.filter(item => item.kind === service.kind).length > 1 && <small>{service.label}</small>}</button>; })}
-      <button className={screen === 'ssh' ? 'active terminal-tab' : 'terminal-tab'} onClick={() => { setWithTerminal(true); setScreen('ssh'); }}><SquareTerminal size={17} />SSH</button>
+        title={service.label} disabled={xveiBusy} onClick={() => open(service)}><Icon size={16} />{service.name}{services.filter(item => item.kind === service.kind).length > 1 && <small>{service.label}</small>}</button>; })}
+      {(capabilities || xveiError) && <button className={screen === 'xvei' ? 'active' : ''} onClick={() => setScreen('xvei')}><Cable size={17} />XVEI</button>}
+      <button disabled={xveiBusy} className={screen === 'ssh' ? 'active terminal-tab' : 'terminal-tab'} onClick={() => { setWithTerminal(true); setScreen('ssh'); }}><SquareTerminal size={17} />SSH</button>
     </nav>
     {error && <p role="alert" className="banner error">{error}</p>}
     <div hidden={screen !== 'overview'}>
-      <div className="section-title"><h2>Службы</h2><span className="count">{services.length}</span></div>
+      <div className="section-toolbar"><div className="section-title"><h2>Службы</h2><span className="count">{services.length}</span></div>
+        {capabilities?.inbound && <button className="primary" onClick={() => setScreen('xvei')}><Plus size={16} />Добавить службу</button>}
+      </div>
       {services.length ? <div className="service-grid">
         {services.map(service => {
           const Icon = icons[service.kind];
@@ -72,8 +91,12 @@ export function Workspace({ profile, dark, report, visible, connected, markDirty
     </div>
     {services.filter(service => visited.includes(service.id)).map(service =>
       <div key={service.id} hidden={screen !== service.id}>
-        <Service profileId={profile.id} service={service} dark={dark} report={report} refresh={refresh} markDirty={markDirty} />
+        <Service profileId={profile.id} service={service} dark={dark} report={report} refresh={refresh} markDirty={recordDraft} revision={revision}
+          owned={capabilities?.owned} />
       </div>)}
+    {screen === 'xvei' && <XveiManagement id={profile.id} capabilities={capabilities} problem={xveiError}
+      hasDraft={() => Boolean(drafts.current.size)} onBusy={setXveiBusy}
+      onMutation={refresh} report={report} />}
     {withTerminal && connected && <div hidden={screen !== 'ssh'}><Suspense fallback={<p className="muted">Загрузка терминала…</p>}>
       <Terminal id={profile.id} visible={visible && screen === 'ssh'} report={report} />
     </Suspense></div>}
@@ -100,7 +123,7 @@ function DiffView({ original, draft }) {
   return <><pre className="diff">{rows.length ? rows : 'Изменений нет'}</pre>{truncated && <p>Показаны первые 2000 изменённых строк.</p>}</>;
 }
 
-function Service({ profileId, service, dark, report, refresh, markDirty }) {
+function Service({ profileId, service, dark, report, refresh, markDirty, revision, owned }) {
   const [tab, setTab] = useState('editor');
   const [base, setBase] = useState(null);
   const [draft, setDraft] = useState('');
@@ -132,7 +155,7 @@ function Service({ profileId, service, dark, report, refresh, markDirty }) {
   });
   const listBackups = () => run(async () => setBackups(await api.backups(profileId, service.id)));
   const loadLogs = () => run(async () => setLogs(await api.logs(profileId, service.id)));
-  useEffect(() => { if (service.file) void load(); }, [service.id, service.file]);
+  useEffect(() => { if (service.file && !dirty) void load(); }, [service.id, service.file, revision]);
 
   function validDraft() {
     try {
@@ -197,7 +220,7 @@ function Service({ profileId, service, dark, report, refresh, markDirty }) {
         <Editor value={draft} format={service.format} dark={dark} readOnly={readOnly || busy} onChange={setDraft} report={report} />
       </Suspense>
       : <div className="blank compact"><FileCode2 size={28} /><p>{busy ? 'Чтение файла…' : 'Конфигурация недоступна'}</p></div>)}
-    {tab === 'forms' && base && <XrayForms text={draft} update={setDraft} disabled={readOnly || busy} report={report} />}
+    {tab === 'forms' && base && <XrayForms text={draft} update={setDraft} disabled={readOnly || busy} report={report} owned={owned} />}
     {tab === 'log' && <>
       <div className="section-toolbar"><h3>Последние записи</h3><button disabled={busy} onClick={() => void loadLogs()}><RefreshCw size={15} />Обновить</button></div>
       <pre className="output">{logs || (busy ? 'Загрузка…' : 'Журнал пуст')}</pre>

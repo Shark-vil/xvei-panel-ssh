@@ -7,6 +7,32 @@ import { join } from 'node:path';
 import ssh2 from 'ssh2';
 import { inspectConfig } from '../app/config.mjs';
 import { connect, checked } from '../app/ssh.mjs';
+import { checkLatest, newerVersion, updatePage } from '../app/updates.mjs';
+import { inboundArgs, vpnArgs } from '../app/xvei.mjs';
+
+test('update check compares stable GitHub tags numerically and ignores drafts', async () => {
+  assert.equal(newerVersion('v0.10.0', '0.2.0'), true);
+  assert.equal(newerVersion('v0.2.0', '0.2.0'), false);
+  assert.equal(newerVersion('v0.3.0-beta.1', '0.2.0'), false);
+  const request = async () => new Response(JSON.stringify({ tag_name: 'v0.10.0', draft: false }));
+  assert.deepEqual(await checkLatest('0.2.0', request), { current: '0.2.0', latest: '0.10.0', update: true });
+  assert.equal((await checkLatest('0.2.0', async () => new Response(null, { status: 404 }))).latest, null);
+  assert.equal((await checkLatest('0.2.0', async () => new Response('{"tag_name":"v9.0.0","draft":true}'))).update, false);
+  assert.equal(updatePage('https://external.example'), 'https://github.com/Shark-vil/xvei-panel-ssh/releases');
+});
+
+test('XVEI VPN and tunnel arguments contain all parameters for noninteractive setup', () => {
+  assert.deepEqual(vpnArgs('enable', { kind: 'wireguard-wss', port: '8443', host: 'vpn.example.com' }),
+    ['vpn', 'enable', 'wireguard-wss', '--port', '8443', '--host', 'vpn.example.com']);
+  assert.throws(() => vpnArgs('enable', { kind: 'amneziawg', port: '51820', host: '' }));
+  assert.throws(() => vpnArgs('remove-all', { kind: 'amneziawg' }));
+  assert.throws(() => vpnArgs('add-client', { kind: 'amneziawg', client: '--port' }));
+  assert.deepEqual(inboundArgs({ kind: 'hysteria2', port: '443', mode: 'native' }),
+    ['add-inbound', 'hysteria2', '--port', '443', '--mode', 'native']);
+  assert.throws(() => inboundArgs({ kind: 'vless-xdns', domain: 't.example.org', nameserver: 'ns.example.org' }));
+  assert.doesNotThrow(() => inspectConfig('ini', '[Interface]\nPrivateKey = test\n[Peer]\nAllowedIPs=10.0.0.2/32'));
+  assert.throws(() => inspectConfig('ini', '[Peer]\nAllowedIPs=10.0.0.2/32'));
+});
 
 test('configuration format validation preserves accepted JSON5 and rejects unsafe YAML aliases', () => {
   assert.deepEqual(inspectConfig('json5', '{ // Xray\n "inbounds": [], }'), { inbounds: [] });

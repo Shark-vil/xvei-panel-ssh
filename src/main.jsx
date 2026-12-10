@@ -1,7 +1,8 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { ArrowDownUp, ChevronDown, CircleHelp, Laptop, Moon, Plus, Search, Server, Sun, Terminal as TerminalIcon,
-  X, Cable, ShieldCheck, Database, Pencil, Plug, SquareTerminal, Network, ArrowRight, LoaderCircle, CheckCircle2 } from 'lucide-react';
+  X, Cable, ShieldCheck, Database, Pencil, Plug, SquareTerminal, Network, ArrowRight, LoaderCircle, CheckCircle2,
+  Settings, RefreshCw, Download } from 'lucide-react';
 import { ProfileDialog, ConnectDialog, Modal } from './dialogs.jsx';
 import { Workspace } from './workspace.jsx';
 import './style.css';
@@ -16,6 +17,13 @@ function App() {
   const [search, setSearch] = useState('');
   const [dialog, setDialog] = useState(null);
   const [notice, setNotice] = useState(null);
+  const [stickyNotice, setStickyNotice] = useState(null);
+  const [version, setVersion] = useState('');
+  const [updateInfo, setUpdateInfo] = useState(null);
+  const [checking, setChecking] = useState(false);
+  const [updateError, setUpdateError] = useState('');
+  const [autoUpdate, setAutoUpdate] = useState(() => localStorage.getItem('autoUpdate') !== 'off');
+  const updateBusy = useRef(false);
   const dirtyServices = useRef(new Map());
   const [theme, setTheme] = useState(() => localStorage.getItem('theme') || 'system');
   const [systemDark, setSystemDark] = useState(() => matchMedia('(prefers-color-scheme: dark)').matches);
@@ -29,7 +37,33 @@ function App() {
     else dirtyServices.current.delete(profileId);
   }, []);
 
-  const report = (error, type = 'error') => setNotice({ message: error?.message || String(error), type });
+  const report = (error, type = 'error') => {
+    const message = { message: error?.message || String(error), type };
+    if (['error', 'warning'].includes(type)) setStickyNotice(message);
+    else setNotice(message);
+  };
+  useEffect(() => {
+    if (!notice) return;
+    const timer = setTimeout(() => setNotice(current => current === notice ? null : current), 3500);
+    return () => clearTimeout(timer);
+  }, [notice]);
+  useEffect(() => { api.version().then(setVersion).catch(report); }, []);
+  useEffect(() => {
+    localStorage.setItem('autoUpdate', autoUpdate ? 'on' : 'off');
+    if (!autoUpdate) return;
+    const initial = setTimeout(() => void checkUpdates(false), 1500);
+    const timer = setInterval(() => void checkUpdates(false), 6 * 60 * 60 * 1000);
+    return () => { clearTimeout(initial); clearInterval(timer); };
+  }, [autoUpdate]);
+  async function checkUpdates(manual = true) {
+    if (updateBusy.current) return;
+    updateBusy.current = true;
+    setChecking(true);
+    setUpdateError('');
+    try { setUpdateInfo(await api.update()); }
+    catch (error) { if (manual) setUpdateError(error.message); }
+    finally { updateBusy.current = false; setChecking(false); }
+  }
   const refreshProfiles = async () => setVault(await api.profiles());
   useEffect(() => {
     refreshProfiles().catch(error => {
@@ -150,7 +184,8 @@ function App() {
       <div className="brand"><div className="brand-mark"><Network size={20} /></div><div><strong>XVEI Panel</strong><small>SSH Manager</small></div></div>
       <div className="top-actions">
         <span className="online-count"><i className="status-dot ready" />{tabs.filter(p => connections[p.id]?.status === 'ready').length} подключено</span>
-        <div className="theme-control" title="Тема оформления"><ThemeIcon size={16} /><select aria-label="Тема оформления" value={theme} onChange={event => setTheme(event.target.value)}>{Object.entries(themeLabels).map(([id, label]) => <option key={id} value={id}>{label}</option>)}</select><ChevronDown size={13} /></div>
+        {updateInfo?.update && <button className="primary" onClick={() => setDialog({ kind: 'settings' })}><Download size={16} />Доступна {updateInfo.latest}</button>}
+        <button className="icon-button" title="Настройки" aria-label="Настройки" onClick={() => setDialog({ kind: 'settings' })}><Settings size={19} /></button>
         <button className="icon-button" title="Справка" aria-label="Справка" onClick={() => setDialog({ kind: 'help' })}><CircleHelp size={18} /></button>
       </div>
     </header>
@@ -214,9 +249,12 @@ function App() {
         })}
       </div>
     </main>
-    {notice && <div role="status" className={'toast ' + notice.type}>
-      {notice.type === 'success' ? <CheckCircle2 size={18} /> : <CircleHelp size={18} />}<span>{notice.message}</span>
-      <button className="icon-button" title="Закрыть уведомление" aria-label="Закрыть уведомление" onClick={() => setNotice(null)}><X size={16} /></button>
+    {(notice || stickyNotice) && <div className="toast-stack">
+      {[stickyNotice, notice].filter(Boolean).map(message => <div key={message.type} role={message.type === 'error' ? 'alert' : 'status'} className={'toast ' + message.type}>
+        {message.type === 'success' ? <CheckCircle2 size={18} /> : <CircleHelp size={18} />}<span>{message.message}</span>
+        <button className="icon-button" title="Закрыть уведомление" aria-label="Закрыть уведомление"
+          onClick={() => message === stickyNotice ? setStickyNotice(null) : setNotice(null)}><X size={16} /></button>
+      </div>)}
     </div>}
     {dialog?.kind === 'profile' && <ProfileDialog profile={dialog.profile} available={vault.available}
       disabled={['connecting', 'ready'].includes(connections[dialog.profile?.id]?.status)}
@@ -225,6 +263,23 @@ function App() {
     {dialog?.kind === 'close' && <Modal title="Закрыть вкладку" onClose={() => setDialog(null)}><p>Закрыть подключение и сбросить неприменённые изменения?</p><div className="dialog-actions"><button onClick={() => setDialog(null)}>Отмена</button><button className="danger" onClick={() => { void closeTab(dialog.id, true); setDialog(null); }}>Закрыть</button></div></Modal>}
     {dialog?.kind === 'help' && <Modal title="Управление по SSH" onClose={() => setDialog(null)}>
       <ul className="help-list"><li><Plug size={18} />Нажмите на сервер для подключения. Отметьте несколько профилей, чтобы открыть их одновременно.</li><li><ArrowDownUp size={18} />Копируйте выделенные блоки в редакторе и вставляйте их в других вкладках.</li><li><TerminalIcon size={18} />Откройте «SSH», чтобы работать с сервером вручную.</li></ul>
+    </Modal>}
+    {dialog?.kind === 'settings' && <Modal title="Настройки" onClose={() => setDialog(null)}>
+      <div className="profile-form">
+        <label>Тема оформления<div className="theme-control"><ThemeIcon size={16} />
+          <select aria-label="Тема оформления" value={theme} onChange={event => setTheme(event.target.value)}>
+            {Object.entries(themeLabels).map(([id, label]) => <option key={id} value={id}>{label}</option>)}
+          </select><ChevronDown size={13} /></div></label>
+        <p>Версия приложения <strong>{version || '…'}</strong></p>
+        <label className="check"><input type="checkbox" checked={autoUpdate} onChange={event => setAutoUpdate(event.target.checked)} />Автоматически проверять обновления</label>
+        {updateError && <p className="banner error" role="alert">{updateError}</p>}
+        {updateInfo && !updateError && <p role="status">{updateInfo.update ? 'Доступна версия ' + updateInfo.latest :
+          updateInfo.latest ? 'Установлена актуальная версия.' : 'Опубликованных стабильных релизов пока нет.'}</p>}
+        <div className="dialog-actions">
+          <button disabled={checking} onClick={() => void checkUpdates()}><RefreshCw size={16} className={checking ? 'spin' : ''} />Проверить обновления</button>
+          <button onClick={() => api.release(updateInfo?.latest).catch(report)}><Download size={16} />{updateInfo?.update ? 'Скачать с GitHub' : 'Релизы GitHub'}</button>
+        </div>
+      </div>
     </Modal>}
   </div>;
 }

@@ -6,7 +6,8 @@ import { inspectConfig } from './config.mjs';
 const applyScript = (await readFile(new URL('./apply.sh', import.meta.url), 'utf8')).replaceAll('\r\n', '\n');
 const maxConfigSize = 1024 * 1024;
 const serviceNames = {
-  xray: 'Xray', xdns: 'XDNS', hysteria: 'Hysteria 2', naive: 'NaïveProxy', turnable: 'Turnable'
+  xray: 'Xray', xdns: 'XDNS', hysteria: 'Hysteria 2', naive: 'NaïveProxy', turnable: 'Turnable',
+  wireguard: 'WireGuard', amneziawg: 'AmneziaWG'
 };
 const candidates = {
   xray: ['xray.service'],
@@ -38,9 +39,13 @@ function configPath(args) {
 function unitService(props, kind, external) {
   const { bin, args } = commandDetails(props.ExecStart || '');
   const target = props.Id;
-  const file = args ? configPath(args) : '';
+  const vpn = ['wireguard', 'amneziawg'].includes(kind);
+  const quickPath = vpn && /(?:^|\s)up\s+(\S+)$/.exec(args || '')?.[1];
+  const file = vpn ? (isPath(quickPath) && quickPath.endsWith('.conf') ? quickPath :
+    /^[a-z0-9_=+.-]{1,15}$/i.test(quickPath || '') ? (kind === 'wireguard' ? '/etc/wireguard/' : '/etc/amnezia/amneziawg/') + quickPath + '.conf' : '')
+    : args ? configPath(args) : '';
   const workingDir = props.WorkingDirectory || '/';
-  const format = file.endsWith('.yaml') || file.endsWith('.yml') ? 'yaml'
+  const format = vpn ? 'ini' : file.endsWith('.yaml') || file.endsWith('.yml') ? 'yaml'
     : kind === 'naive' && !file.endsWith('.json') ? 'caddyfile' : kind === 'xray' || kind === 'xdns' ? 'json5' : 'json';
   const caddyAdapter = /(?:^|\s)--adapter(?:=|\s+)(\S+)/.exec(args || '')?.[1];
   let reason = '';
@@ -75,14 +80,23 @@ function dockerService(metadata) {
 const unescapeSystemd = value => value.replace(/\\x([a-f0-9]{2})/gi, (_, hex) => String.fromCharCode(parseInt(hex, 16)));
 
 export async function discover(session) {
+  const vpnUnits = await checked(session, 'export LC_ALL=C; systemctl list-units --all --type=service --plain --no-legend --no-pager "$@" 2>/dev/null; systemctl list-unit-files --no-legend --no-pager "$@" 2>/dev/null || true',
+    ['wg-quick@*.service', 'awg-quick@*.service']);
+  const vpnNames = [...new Set(vpnUnits.split(/\r?\n/).map(line => line.trim().split(/\s+/)[0])
+    .filter(unit => /^(?:wg|awg)-quick@[\w=+.-]{1,15}\.service$/.test(unit)))];
   const text = await checked(session, 'props=$1; shift; LC_ALL=C systemctl show -p "$props" -- "$@" 2>/dev/null || true',
-    [serviceProperties, ...Object.values(candidates).flat(), 'x-ui.service', '3x-ui.service']);
+    [serviceProperties, ...Object.values(candidates).flat(), ...vpnNames, 'x-ui.service', '3x-ui.service']);
   const units = text.trim().split(/\r?\n\r?\n/).map(block => Object.fromEntries(block.split(/\r?\n/)
     .filter(line => line.includes('=')).map(line => [line.slice(0, line.indexOf('=')), unescapeSystemd(line.slice(line.indexOf('=') + 1))])))
     .filter(unit => unit.LoadState === 'loaded');
   const externalXray = units.some(unit => ['x-ui.service', '3x-ui.service'].includes(unit.Id));
-  const xveiState = await execute(session, 'test -f /usr/local/etc/xray/xvei-state.json', [], { sudo: true });
+  const xveiState = await execute(session, 'for name in hysteria2 naive turnable; do [ ! -e "/var/lib/xvei/managed/$name" ] || printf "%s\n" "$name"; done; if [ -f /usr/local/etc/xray/xvei-state.json ] && command -v python3 >/dev/null; then python3 -c "$1"; fi',
+    ['import json\ns=json.load(open("/usr/local/etc/xray/xvei-state.json"))\nprint("\\n".join(k for k in ("hysteria2", "naive", "turnable") if s.get(k)))'], { sudo: true });
+  const generated = new Set(xveiState.stdout.trim().split(/\s+/));
   const result = [];
+  for (const unit of units.filter(unit => vpnNames.includes(unit.Id))) {
+    result.push(unitService(unit, unit.Id.startsWith('awg-') ? 'amneziawg' : 'wireguard', false));
+  }
   for (const [kind, names] of Object.entries(candidates)) {
     for (const unit of units.filter(unit => names.includes(unit.Id))) {
       if (unit.Id === 'caddy.service' && !/naive|forwardproxy/i.test(unit.ExecStart || '')) {
@@ -92,7 +106,7 @@ export async function discover(session) {
         if (config.code !== 0 || !/\bforward_proxy\b|\bforwardproxy\b/i.test(config.stdout)) continue;
       }
       result.push(unitService(unit, kind, (kind === 'xray' && externalXray) || unit.Id.startsWith('xvei-') ||
-        (xveiState.code === 0 && kind !== 'xray' && kind !== 'xdns')));
+        generated.has(kind === 'hysteria' ? 'hysteria2' : kind)));
     }
   }
   const dockerFormat = '{"Id":{{json .Id}},"Name":{{json .Name}},"Path":{{json .Path}},"Args":{{json .Args}},"Image":{{json .Image}},"User":{{json .Config.User}},"State":{{json .State}},"Mounts":{{json .Mounts}},"External":{{json (index .Config.Labels "org.xvei.service")}}}';

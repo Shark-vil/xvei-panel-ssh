@@ -1,9 +1,11 @@
-import { app, BrowserWindow, clipboard, dialog, ipcMain, nativeTheme } from 'electron';
+import { app, BrowserWindow, clipboard, dialog, ipcMain, nativeTheme, shell } from 'electron';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { createHash } from 'node:crypto';
 import { connect } from './ssh.mjs';
 import { deleteProfile, findProfile, openVault, pinFingerprint, saveProfile, vaultState } from './profiles.mjs';
 import { applyConfig, backupConfig, backupList, discover, remoteConfig, serviceAction, serviceLogs, xdnsLookup } from './services.mjs';
+import { checkLatest, updatePage } from './updates.mjs';
+import { runXvei, xveiCapabilities } from './xvei.mjs';
 
 const indexPath = fileURLToPath(new URL('../dist/index.html', import.meta.url));
 const indexUrl = pathToFileURL(indexPath).href;
@@ -119,6 +121,23 @@ handle('session:connect', async (id, credentials = {}, confirmed) => {
   } finally { connecting.delete(id); }
 });
 handle('session:disconnect', endSession);
+handle('app:version', () => app.getVersion());
+let updateRequest;
+handle('app:update', () => {
+  updateRequest ??= checkLatest(app.getVersion()).finally(() => { updateRequest = undefined; });
+  return updateRequest;
+});
+handle('app:release', version => shell.openExternal(updatePage(version)));
+handle('xvei:capabilities', id => xveiCapabilities(requireSession(id)));
+handle('xvei:action', (id, action, form) => {
+  const session = requireSession(id);
+  const next = session.operations.catch(() => {}).then(() => {
+    if (sessions.get(id) !== session) throw new Error('SSH-соединение закрыто.');
+    return runXvei(session, action, form);
+  });
+  session.operations = next;
+  return next;
+});
 handle('session:inventory', async id => {
   const session = requireSession(id);
   session.services = await discover(session);

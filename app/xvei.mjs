@@ -1,0 +1,126 @@
+import { checked, execute } from './ssh.mjs';
+
+const modes = ['amneziawg', 'wireguard-wss'];
+export const inboundKinds = ['vless-tls', 'vless-ws', 'vless-xhttp-reality', 'vless-xhttp-tls', 'trojan-tcp', 'trojan-ws',
+  'vmess-ws', 'shadowsocks', 'hysteria2', 'naive', 'turnable', 'vless-xdns'];
+const portKinds = ['vless-xhttp-reality', 'shadowsocks', 'hysteria2', 'naive', 'turnable'];
+const managedModes = ['hysteria2', 'naive', 'turnable'];
+const launcher = 'for bin in /usr/local/bin/xvei /usr/bin/xvei; do [ ! -x "$bin" ] || break; done; [ -x "$bin" ] || exit 127; real=$(readlink -f -- "$bin") && [ -f "$(dirname -- "$real")/lib/common.sh" ] || exit 127; ';
+
+function command(session, args, mutation = false) {
+  const script = launcher + (mutation
+    ? 'umask 077; exec 9>/run/xvei-panel-xvei.lock; flock -n 9 || { echo "На сервере уже выполняется операция XVEI." >&2; exit 1; }; exec "$bin" "$@"'
+    : 'exec "$bin" "$@"');
+  return checked(session, script, args, { sudo: true, timeout: mutation ? 300000 : 25000 });
+}
+
+export async function xveiCapabilities(session) {
+  const result = await execute(session, launcher + 'exec "$bin" help', [], { sudo: true });
+  if (result.code !== 0 || !/^xvei\b/m.test(result.stdout)) return null;
+  const help = result.stdout;
+  const metadata = await execute(session, 'command -v python3 >/dev/null && python3 -c "$1"',
+    ['import json\nfrom pathlib import Path\np=Path("/usr/local/etc/xray/xvei-state.json")\ns=json.loads(p.read_text()) if p.is_file() else {}\nprint(json.dumps({"domain": bool(s.get("domain")), "owned": (s.get("owned") or {}).get("inbounds", {}), "existing": {k: {"tag": s[k].get("tag"), "mode": s[k].get("mode", "xray")} for k in ("hysteria2", "turnable", "naive") if isinstance(s.get(k), dict) and s[k].get("tag")}, "configured": p.is_file()}))'],
+    { sudo: true });
+  const state = metadata.code === 0 ? JSON.parse(metadata.stdout) : {};
+  return { ...state, inbound: Boolean(state.configured && /\bxvei add-inbound\b/.test(help)), vpn: /\bxvei vpn enable\b/.test(help),
+    xdns: help.includes('vless-xdns') };
+}
+
+function value(input, max = 253) {
+  if (typeof input !== 'string' || !input.trim() || input.length > max || /[\u0000-\u001f]/.test(input) ||
+      input.trim().startsWith('-')) throw new Error('Заполните обязательные поля.');
+  return input.trim();
+}
+function tag(input) {
+  if (!/^[\w.-]{1,48}$/.test(input || '') || input.startsWith('-')) throw new Error('Неверный тег или имя клиента.');
+  return input;
+}
+function port(input) {
+  if (!/^\d{1,5}$/.test(input ?? '') || Number(input) < 1 || Number(input) > 65535) throw new Error('Введите порт 1–65535.');
+  return String(Number(input));
+}
+function ipv4(input) {
+  const address = value(input);
+  if (!/^\d{1,3}(?:\.\d{1,3}){3}$/.test(address) || address.split('.').some(part => Number(part) > 255))
+    throw new Error('Введите IPv4.');
+  return address;
+}
+
+export function inboundArgs(form) {
+  const kind = form.kind;
+  if (!inboundKinds.includes(kind)) throw new Error('Тип подключения не поддерживается.');
+  const args = ['add-inbound', kind];
+  if (form.tag) args.push('--tag', tag(form.tag));
+  if (portKinds.includes(kind)) args.push('--port', port(form.port));
+  if (kind === 'vless-xhttp-reality' || kind === 'turnable') args.push('--dest', value(form.dest, 1024));
+  if (kind === 'shadowsocks') args.push('--method', value(form.method, 64));
+  if (managedModes.includes(kind)) {
+    if (!['xray', 'native'].includes(form.mode)) throw new Error('Выберите режим маршрутизации.');
+    args.push('--mode', form.mode);
+  }
+  if (kind === 'vless-xdns') {
+    args.push('--tunnel-domain', value(form.domain), '--nameserver', value(form.nameserver), '--public-ip', ipv4(form.publicIp));
+    if (form.listen) args.push('--listen', ipv4(form.listen));
+  }
+  return args;
+}
+
+export function vpnArgs(action, form) {
+  const kind = form.kind;
+  if (!modes.includes(kind)) throw new Error('Режим VPN не поддерживается.');
+  const args = ['vpn', action, kind];
+  if (action === 'enable') {
+    args.push('--port', port(form.port), '--host', value(form.host));
+    if (form.email) args.push('--email', value(form.email, 254));
+  } else if (action === 'port') args.push(port(form.port));
+  else if (['add-client', 'revoke-client', 'config', 'link'].includes(action)) {
+    if (!/^[a-z0-9][a-z0-9_-]{0,31}$/i.test(form.client || '')) throw new Error('Имя клиента должно содержать до 32 букв латиницы, цифр, дефисов или подчёркиваний.');
+    args.push(form.client);
+  }
+  else if (!['list', 'disable'].includes(action) && !(action === 'command' && kind === 'wireguard-wss')) {
+    throw new Error('Действие VPN не поддерживается.');
+  }
+  return args;
+}
+
+export async function runXvei(session, action, form = {}) {
+  const capabilities = await xveiCapabilities(session);
+  if (!capabilities) throw new Error('На сервере не найден совместимый XVEI.');
+  if (action === 'add-inbound') {
+    if (!capabilities.inbound || (form.kind === 'vless-xdns' && !capabilities.xdns)) throw new Error('Обновите XVEI на сервере.');
+    if (['vless-tls', 'vless-xhttp-tls', 'naive'].includes(form.kind) && !capabilities.domain)
+      throw new Error('Для этого подключения сначала задайте домен в XVEI.');
+    await command(session, inboundArgs(form), true);
+    return;
+  }
+  if (action === 'inbound-mode') {
+    if (!capabilities.inbound || !['xray', 'native'].includes(form.mode) ||
+        !Object.values(capabilities.existing || {}).some(service => service.tag === form.tag)) throw new Error('Режим не поддерживается.');
+    await command(session, ['inbound-mode', tag(form.tag), form.mode], true);
+    return;
+  }
+  if (action === 'remove-inbound' || action === 'inbound-links') {
+    if (!capabilities.inbound || !Object.hasOwn(capabilities.owned || {}, form.tag)) throw new Error('Подключение не принадлежит XVEI.');
+    if (action === 'inbound-links') return command(session, ['links', tag(form.tag)]);
+    await command(session, ['remove-inbound', tag(form.tag)], true);
+    return;
+  }
+  if (!capabilities.vpn) throw new Error('Установленная версия XVEI ещё не поддерживает VPN.');
+  if (action === 'vpn-summary') {
+    const output = await command(session, ['vpn', 'list']);
+    return output.trim().split(/\r?\n/).flatMap(line => {
+      const match = /^(amneziawg|wireguard-wss)\s+(.*)$/.exec(line);
+      if (!match) return [];
+      const endpoint = /:(\d+)\/(?:tcp|udp),/.exec(match[2]);
+      return [{ kind: match[1], enabled: Boolean(endpoint), detail: match[2], port: endpoint ? Number(endpoint[1]) : null }];
+    });
+  }
+  const mutation = ['enable', 'port', 'disable', 'add-client', 'revoke-client'].includes(action);
+  const output = await command(session, vpnArgs(action, form), mutation);
+  if (mutation) return;
+  if (action === 'list') return output.trim().split(/\r?\n/).flatMap(line => {
+    const match = /^([\w.-]+)\s+([0-9.]+)$/.exec(line);
+    return match ? [{ name: match[1], ip: match[2] }] : [];
+  });
+  return output;
+}

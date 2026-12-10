@@ -55,4 +55,21 @@ touch "$TEST_CONFIG.failed"
 printf '%s\n' '{"tag":"repair-while-stopped"}' | manage apply "$changed"
 [ "$(cat "$TEST_CONFIG")" = '{"tag":"repair-while-stopped"}' ]
 [ -f "$TEST_CONFIG.failed" ]
+
+export TEST_CONFIG="$fixture/wg0.conf"
+cat > "$fixture/wg-quick" <<'MOCK'
+#!/bin/sh
+set -eu
+[ "$1" = strip ] && [ "$(basename "$2")" = wg0.conf ] && grep -q '^\[Interface\]$' "$2"
+MOCK
+chmod 700 "$fixture/wg-quick"
+printf '[Interface]\nSaveConfig = true\n' > "$TEST_CONFIG"
+vpn_digest=$(digest)
+vpn_transaction() {
+  sh "$src/app/apply.sh" "$1" systemd wg-quick@wg0.service "$TEST_CONFIG" wireguard ini \
+    "$fixture/wg-quick" / root '' '' '' "$vpn_digest"
+}
+printf '[Interface]\nListenPort = 12345\n' | vpn_transaction validate
+if printf '[Interface]\nListenPort = 12345\n' | vpn_transaction apply; then exit 1; fi
+[ "$(digest)" = "$vpn_digest" ]
 printf '%s\n' 'Configuration transaction and rollback passed.'

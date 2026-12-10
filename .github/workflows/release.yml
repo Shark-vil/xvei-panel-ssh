@@ -20,6 +20,9 @@ jobs:
           node-version: '24'
           cache: npm
       - run: npm ci
+      - name: Check release tag
+        if: github.ref_type == 'tag'
+        run: node -e 'if ("v" + require("./package.json").version !== process.env.GITHUB_REF_NAME) process.exit(1)'
       - run: npm test
       - run: docker run --rm --network none -v "$PWD:/source:ro" debian:bookworm-slim sh /source/test/transaction.sh
       - run: npm run build

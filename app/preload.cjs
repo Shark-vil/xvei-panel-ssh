@@ -15,6 +15,8 @@ contextBridge.exposeInMainWorld('panel', {
   profiles: invoke('profiles:list'), saveProfile: invoke('profiles:save'), deleteProfile: invoke('profiles:delete'),
   keyFile: invoke('profiles:key'), connect: invoke('session:connect'), disconnect: invoke('session:disconnect'),
   inventory: invoke('session:inventory'), onSession: listen('session:event'),
+  version: invoke('app:version'), update: invoke('app:update'), release: invoke('app:release'),
+  xveiCapabilities: invoke('xvei:capabilities'), xveiAction: invoke('xvei:action'),
   config: invoke('service:config'), apply: invoke('service:apply'), action: invoke('service:action'),
   logs: invoke('service:logs'), backups: invoke('service:backups'), backup: invoke('service:backup'),
   dns: invoke('service:dns'), shellStart: invoke('shell:start'), shellWrite: invoke('shell:write'),
