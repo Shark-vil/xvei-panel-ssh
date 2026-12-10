@@ -7,11 +7,11 @@ const portKinds = ['vless-xhttp-reality', 'shadowsocks', 'hysteria2', 'naive', '
 const managedModes = ['hysteria2', 'naive', 'turnable'];
 const launcher = 'for bin in /usr/local/bin/xvei /usr/bin/xvei; do [ ! -x "$bin" ] || break; done; [ -x "$bin" ] || exit 127; real=$(readlink -f -- "$bin") && [ -f "$(dirname -- "$real")/lib/common.sh" ] || exit 127; ';
 
-function command(session, args, mutation = false) {
+function command(session, args, mutation = false, timeout = mutation ? 300000 : 25000) {
   const script = launcher + (mutation
     ? 'umask 077; exec 9>/run/xvei-panel-xvei.lock; flock -n 9 || { echo "На сервере уже выполняется операция XVEI." >&2; exit 1; }; exec "$bin" "$@"'
     : 'exec "$bin" "$@"');
-  return checked(session, script, args, { sudo: true, timeout: mutation ? 300000 : 25000 });
+  return checked(session, script, args, { sudo: true, timeout });
 }
 
 export async function xveiCapabilities(session) {
@@ -24,7 +24,8 @@ export async function xveiCapabilities(session) {
   const state = metadata.code === 0 ? JSON.parse(metadata.stdout) : {};
   return { ...state, inbound: Boolean(state.configured && /\bxvei add-inbound\b/.test(help)), vpn: /\bxvei vpn enable\b/.test(help),
     xdns: help.includes('vless-xdns'), monitor: /\bxvei monitor\s/.test(help),
-    checkUpdates: /\bxvei check-updates\s/.test(help), proxyUpdates: /\bxvei update-proxy\s/.test(help) };
+    checkUpdates: /\bxvei check-updates\s/.test(help), proxyUpdates: /\bxvei update-proxy\s/.test(help),
+    vpnRouting: /\bxvei vpn route\s/.test(help) };
 }
 
 function value(input, max = 253) {
@@ -74,6 +75,11 @@ export function vpnArgs(action, form) {
     args.push('--port', port(form.port), '--host', value(form.host));
     if (form.email) args.push('--email', value(form.email, 254));
   } else if (action === 'port') args.push(port(form.port));
+  else if (action === 'route') {
+    if (!['direct', 'xray', 'warp', 'tor'].includes(form.route)) throw new Error('Выберите исходящий маршрут VPN.');
+    args.push(form.route);
+    if (form.route === 'xray') args.push('--socks-port', port(form.socksPort));
+  }
   else if (['add-client', 'revoke-client', 'config', 'link'].includes(action)) {
     if (!/^[a-z0-9][a-z0-9_-]{0,31}$/i.test(form.client || '')) throw new Error('Имя клиента должно содержать до 32 букв латиницы, цифр, дефисов или подчёркиваний.');
     args.push(form.client);
@@ -127,11 +133,15 @@ export async function runXvei(session, action, form = {}) {
       const match = /^(amneziawg|wireguard-wss)\s+(.*)$/.exec(line);
       if (!match) return [];
       const endpoint = /:(\d+)\/(?:tcp|udp),/.exec(match[2]);
-      return [{ kind: match[1], enabled: Boolean(endpoint), detail: match[2], port: endpoint ? Number(endpoint[1]) : null }];
+      const [detail, routeLabel] = match[2].split('; route=');
+      const [route, socksPort] = (routeLabel || 'direct').split(':');
+      return [{ kind: match[1], enabled: Boolean(endpoint), detail, port: endpoint ? Number(endpoint[1]) : null,
+        route, socksPort: route === 'xray' ? Number(socksPort) || 10808 : 10808 }];
     });
   }
-  const mutation = ['enable', 'port', 'disable', 'add-client', 'revoke-client'].includes(action);
-  const output = await command(session, vpnArgs(action, form), mutation);
+  if (action === 'route' && !capabilities.vpnRouting) throw new Error('Обновите XVEI на сервере.');
+  const mutation = ['enable', 'port', 'disable', 'add-client', 'revoke-client', 'route'].includes(action);
+  const output = await command(session, vpnArgs(action, form), mutation, action === 'route' ? 1000000 : undefined);
   if (mutation) return;
   if (action === 'list') return output.trim().split(/\r?\n/).flatMap(line => {
     const match = /^([\w.-]+)\s+([0-9.]+)$/.exec(line);

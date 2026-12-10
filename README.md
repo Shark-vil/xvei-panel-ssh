@@ -55,6 +55,8 @@ On a server with XVEI installed and configured, an XVEI tab appears: add a suppo
 
 If XVEI supports the `vpn` command, the tab also manages AmneziaWG and WireGuard over WSS: port changes, client create/revoke and profile export. For standalone installs, the panel detects registered `wg-quick@…` and `awg-quick@…` services and opens their INI configs. Service installation from the panel uses the already-installed XVEI.
 
+XVEI-managed VPN containers, WARP and Tor appear in the server overview. On servers with the latest XVEI script, use the XVEI tab to select direct, Xray SOCKS5, WARP or Tor egress for each managed VPN. The same tab runs server monitoring, checks for updates, and can update the managed WARP container or the installed Tor package.
+
 ## Build and test
 
 Requires Node.js 24.

@@ -27,6 +27,10 @@ test('XVEI VPN and tunnel arguments contain all parameters for noninteractive se
   assert.throws(() => vpnArgs('enable', { kind: 'amneziawg', port: '51820', host: '' }));
   assert.throws(() => vpnArgs('remove-all', { kind: 'amneziawg' }));
   assert.throws(() => vpnArgs('add-client', { kind: 'amneziawg', client: '--port' }));
+  assert.deepEqual(vpnArgs('route', { kind: 'amneziawg', route: 'xray', socksPort: 10808 }),
+    ['vpn', 'route', 'amneziawg', 'xray', '--socks-port', '10808']);
+  assert.deepEqual(vpnArgs('route', { kind: 'wireguard-wss', route: 'tor' }), ['vpn', 'route', 'wireguard-wss', 'tor']);
+  assert.throws(() => vpnArgs('route', { kind: 'amneziawg', route: 'xray', socksPort: 65536 }));
   assert.deepEqual(inboundArgs({ kind: 'hysteria2', port: '443', mode: 'native' }),
     ['add-inbound', 'hysteria2', '--port', '443', '--mode', 'native']);
   assert.throws(() => inboundArgs({ kind: 'vless-xdns', domain: 't.example.org', nameserver: 'ns.example.org' }));

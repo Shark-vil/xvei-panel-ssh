@@ -13,12 +13,13 @@ const ports = { 'vless-xhttp-reality': 8443, shadowsocks: 5465, hysteria2: 443, 
 const ciphers = ['2022-blake3-aes-128-gcm', '2022-blake3-aes-256-gcm', '2022-blake3-chacha20-poly1305',
   'aes-128-gcm', 'aes-256-gcm', 'chacha20-ietf-poly1305'];
 const vpnNames = { amneziawg: 'AmneziaWG', 'wireguard-wss': 'WireGuard over WSS' };
+const vpnRoutes = { direct: 'Напрямую', xray: 'Xray (SOCKS5)', warp: 'Cloudflare WARP', tor: 'Tor' };
 const titles = { 'add-inbound': 'Добавить подключение XVEI', 'inbound-mode': 'Маршрутизация службы', enable: 'Включить VPN',
   port: 'Изменить публичный порт', 'add-client': 'Добавить клиента', disable: 'Отключить VPN',
   'revoke-client': 'Отозвать клиента', config: 'Конфигурация клиента', link: 'Ссылка клиента', command: 'Команда wstunnel',
   'remove-inbound': 'Удалить подключение XVEI', 'inbound-links': 'Клиентские ссылки XVEI',
   monitor: 'Мониторинг XVEI', 'monitor-init': 'Создать настройки мониторинга',
-  'check-updates': 'Проверка обновлений XVEI', 'update-proxy': 'Обновление службы' };
+  'check-updates': 'Проверка обновлений XVEI', 'update-proxy': 'Обновление службы', route: 'Исходящий маршрут VPN' };
 const reads = ['config', 'link', 'command', 'inbound-links', 'check-updates'];
 const withOutput = [...reads, 'monitor', 'monitor-init', 'update-proxy'];
 
@@ -74,7 +75,7 @@ export function XveiManagement({ id, capabilities, problem, services, hasDraft, 
       if (!readOnly) {
         await onMutation();
         if (!withOutput.includes(dialog)) report('Настройки XVEI обновлены', 'success');
-        if (['enable', 'port', 'disable', 'add-client', 'revoke-client'].includes(dialog)) await loadVpn(selected);
+        if (['enable', 'port', 'disable', 'add-client', 'revoke-client', 'route'].includes(dialog)) await loadVpn(selected);
       }
     } catch (error) {
       setError(error.message);
@@ -119,10 +120,12 @@ export function XveiManagement({ id, capabilities, problem, services, hasDraft, 
       </div>
       {!capabilities.vpn && <p className="muted">Для AmneziaWG и WireGuard over WSS нужна версия XVEI с командой vpn.</p>}
       {modes.map(mode => <div key={mode.kind}>
-        <div className="data-row"><span><strong>{vpnNames[mode.kind]}</strong><small>{mode.enabled ? mode.detail : 'Отключён'}</small></span>
+        <div className="data-row"><span><strong>{vpnNames[mode.kind]}</strong><small>{mode.enabled ? mode.detail : 'Отключён'}</small>
+          {mode.enabled && capabilities.vpnRouting && <small>{vpnRoutes[mode.route]}</small>}</span>
           {mode.enabled ? <>
             <button disabled={busy} onClick={() => { setSelected(mode.kind); setClients([]); loadVpn(mode.kind).catch(error => setError(error.message)); }}>Клиенты</button>
             <button disabled={busy} onClick={() => open('port', mode)}>Порт</button>
+            {capabilities.vpnRouting && <button disabled={busy} onClick={() => open('route', mode)}>Маршрут</button>}
             <button disabled={busy} className="danger-text" onClick={() => open('disable', mode)}>Отключить</button>
           </> : <button disabled={busy} onClick={() => open('enable', { kind: mode.kind, port: mode.kind === 'amneziawg' ? 51820 : 8443 })}>Включить</button>}
         </div>
@@ -180,6 +183,16 @@ export function XveiManagement({ id, capabilities, problem, services, hasDraft, 
           {dialog === 'disable' && <p>Отключить {vpnNames[kind]} и отозвать всех его клиентов?</p>}
           {dialog === 'revoke-client' && <p>Отозвать клиента «{form.client}»?</p>}
           {dialog === 'port' && <p className="muted">После изменения порта экспортируйте клиентские профили заново.</p>}
+          {dialog === 'route' && <>
+            <label>{vpnNames[kind]}<select value={form.route} onChange={field('route')}>
+              {Object.entries(vpnRoutes).map(([route, name]) => <option key={route} value={route}>{name}</option>)}
+            </select></label>
+            {form.route === 'xray' && <label>Порт SOCKS5 на 127.0.0.1
+              <input type="number" min="1" max="65535" value={form.socksPort} onChange={field('socksPort')} required /></label>}
+            {form.route === 'tor' && <p className="muted">Tor передаёт TCP и DNS. Остальной UDP блокируется.</p>}
+            {['xray', 'warp'].includes(form.route) && <p className="muted">Передача UDP зависит от поддержки на SOCKS5-сервере.</p>}
+            {form.route !== 'direct' && <p className="muted">Нужен запущенный SOCKS5 на сервере. Первая сборка может занять несколько минут.</p>}
+          </>}
           {dialog === 'monitor' && !output && <p>Проверить службы и подключения? XVEI применит настройки уведомлений и автоматического восстановления сервера.</p>}
           {dialog === 'monitor-init' && !output && <p>Создать файл /etc/xvei/monitor.json с настройками по умолчанию?</p>}
           {dialog === 'update-proxy' && !output && <p>Обновить {form.name} на этом сервере? Во время обновления возможен перерыв в работе службы.</p>}
