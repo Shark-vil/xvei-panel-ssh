@@ -105,7 +105,20 @@ cp --attributes-only --preserve=all -- "$file" "$stage"
 as_service() {
   (
     cd -- "$workdir"
-    if [ "$user" = root ] && [ -z "$group" ]; then "$@"
+    supplementary_groups=$(systemctl show -p SupplementaryGroups --value -- "$target")
+    if [ -n "$supplementary_groups" ]; then
+      primary_group=${group:-$(id -g "$user")}
+      account_groups=$(getent initgroups "$user")
+      groups=$(
+        set -f
+        set -- $account_groups
+        shift
+        set -- "$primary_group" "$@" $supplementary_groups
+        IFS=,
+        printf '%s' "$*"
+      )
+      setpriv --reuid "$user" --regid "$primary_group" --groups "$groups" -- "$@"
+    elif [ "$user" = root ] && [ -z "$group" ]; then "$@"
     elif [ -n "$group" ]; then runuser -u "$user" -g "$group" -- "$@"
     else runuser -u "$user" -- "$@"; fi
   )

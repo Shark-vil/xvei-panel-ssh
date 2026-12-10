@@ -8,6 +8,9 @@ cat > "$fixture/systemctl" <<'MOCK'
 #!/bin/sh
 set -eu
 case "$1" in
+  show)
+    [ "$2 $3 $4 $5 $6" = '-p SupplementaryGroups --value -- xray.service' ]
+    printf '%s\n' "${TEST_SUPPLEMENTARY_GROUPS:-}" ;;
   is-active) [ ! -f "$TEST_CONFIG.failed" ] ;;
   restart)
     if grep -q bad-activation "$TEST_CONFIG"; then
@@ -22,6 +25,8 @@ cat > "$fixture/xray" <<'MOCK'
 #!/bin/sh
 set -eu
 [ "$1" = run ] && [ "$2" = -test ] && [ "$3" = -config ]
+[ "$(id -un)" = "${TEST_SERVICE_USER:-root}" ]
+[ -r "$4" ]
 ! grep -q invalid "$4"
 MOCK
 chmod 700 "$fixture/systemctl" "$fixture/xray"
@@ -34,7 +39,7 @@ src=$(dirname "$(dirname "$(realpath "$0")")")
 digest() { sha256sum -- "$TEST_CONFIG" | cut -d ' ' -f 1; }
 manage() {
   sh "$src/app/apply.sh" "$1" systemd xray.service "$TEST_CONFIG" xray json5 \
-    "$fixture/xray" / root '' '' '' "$2"
+    "$fixture/xray" / "${TEST_SERVICE_USER:-root}" '' '' '' "$2"
 }
 
 original=$(digest)
@@ -55,6 +60,18 @@ touch "$TEST_CONFIG.failed"
 printf '%s\n' '{"tag":"repair-while-stopped"}' | manage apply "$changed"
 [ "$(cat "$TEST_CONFIG")" = '{"tag":"repair-while-stopped"}' ]
 [ -f "$TEST_CONFIG.failed" ]
+rm -- "$TEST_CONFIG.failed"
+
+chmod 711 "$fixture"
+chmod 755 "$fixture/xray"
+chgrp daemon "$TEST_CONFIG"
+! runuser -u nobody -- test -r "$TEST_CONFIG" || exit 1
+export TEST_SERVICE_USER=nobody TEST_SUPPLEMENTARY_GROUPS=daemon
+changed=$(digest)
+printf '%s\n' '{"tag":"protected"}' | manage validate "$changed"
+printf '%s\n' '{"tag":"protected"}' | manage apply "$changed"
+[ "$(cat "$TEST_CONFIG")" = '{"tag":"protected"}' ]
+[ "$(stat -c '%U:%G %a' "$TEST_CONFIG")" = 'root:daemon 640' ]
 
 export TEST_CONFIG="$fixture/wg0.conf"
 cat > "$fixture/wg-quick" <<'MOCK'
