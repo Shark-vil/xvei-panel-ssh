@@ -11,7 +11,7 @@ const api = window.panel;
 const Editor = lazy(() => import('./editor.jsx').then(module => ({ default: module.Editor })));
 const Terminal = lazy(() => import('./terminal.jsx').then(module => ({ default: module.Terminal })));
 const icons = { xray: Network, xdns: Cable, hysteria: Waves, naive: Network, turnable: CircleEllipsis,
-  wireguard: Cable, amneziawg: Cable };
+  wireguard: Cable, amneziawg: Cable, 'wireguard-wss': Cable, warp: Waves, tor: Network };
 const statuses = { active: 'Работает', inactive: 'Остановлена', failed: 'Ошибка', activating: 'Запуск', deactivating: 'Остановка',
   running: 'Работает', exited: 'Остановлена', created: 'Создана', restarting: 'Перезапуск', dead: 'Ошибка', paused: 'Приостановлена' };
 const statusLabel = service => statuses[service.state] || service.state || 'Неизвестно';
@@ -92,7 +92,7 @@ export function Workspace({ profile, dark, report, visible, connected, markDirty
     {services.filter(service => visited.includes(service.id)).map(service =>
       <div key={service.id} hidden={screen !== service.id}>
         <Service profileId={profile.id} service={service} dark={dark} report={report} refresh={refresh} markDirty={recordDraft} revision={revision}
-          owned={capabilities?.owned} />
+          owned={capabilities?.owned} openXvei={capabilities && (() => setScreen('xvei'))} />
       </div>)}
     {screen === 'xvei' && <XveiManagement id={profile.id} capabilities={capabilities} problem={xveiError}
       hasDraft={() => Boolean(drafts.current.size)} onBusy={setXveiBusy}
@@ -123,8 +123,9 @@ function DiffView({ original, draft }) {
   return <><pre className="diff">{rows.length ? rows : 'Изменений нет'}</pre>{truncated && <p>Показаны первые 2000 изменённых строк.</p>}</>;
 }
 
-function Service({ profileId, service, dark, report, refresh, markDirty, revision, owned }) {
-  const [tab, setTab] = useState('editor');
+function Service({ profileId, service, dark, report, refresh, markDirty, revision, owned, openXvei }) {
+  const operationsOnly = ['amneziawg', 'wireguard-wss', 'warp', 'tor'].includes(service.kind) && !service.file;
+  const [tab, setTab] = useState(operationsOnly ? 'log' : 'editor');
   const [base, setBase] = useState(null);
   const [draft, setDraft] = useState('');
   const [logs, setLogs] = useState('');
@@ -182,6 +183,7 @@ function Service({ profileId, service, dark, report, refresh, markDirty, revisio
   const listBackups = () => run(async () => setBackups(await api.backups(profileId, service.id)));
   const loadLogs = () => run(async () => setLogs(await api.logs(profileId, service.id)));
   useEffect(() => { if (service.file && !dirty) void load(); }, [service.id, service.file, revision]);
+  useEffect(() => { if (operationsOnly) void loadLogs(); }, [service.id, operationsOnly]);
 
   function validDraft() {
     try {
@@ -216,17 +218,18 @@ function Service({ profileId, service, dark, report, refresh, markDirty, revisio
   return <section className="service-view">
     <div className="service-header">
       <div className="workspace-identity"><span className="service-symbol"><Icon size={19} /></span><div><h2>{service.name}</h2><p>{service.label} <span>·</span> {statusLabel(service)}</p></div></div>
-      <div className="inline service-actions">
+      {service.external && service.runtime === 'docker' && operationsOnly && openXvei ?
+        <button onClick={openXvei}><Cable size={15} />Управление в XVEI</button> : <div className="inline service-actions">
         <button disabled={busy || service.external || service.state === 'active'} onClick={() => setConfirm({ kind: 'action', action: 'start', label: 'Запустить службу' })}><Play size={15} />Запустить</button>
         <button disabled={busy || service.external || service.state === 'inactive' || service.state === 'exited'} onClick={() => setConfirm({ kind: 'action', action: 'stop', label: 'Остановить службу' })}><Square size={14} />Остановить</button>
         <button disabled={busy || service.external} onClick={() => setConfirm({ kind: 'action', action: 'restart', label: 'Перезапустить службу' })}><RotateCcw size={15} />Перезапустить</button>
-      </div>
+      </div>}
     </div>
-    {readOnly && <p className="banner warning"><Lock size={16} />{service.reason}</p>}
+    {readOnly && service.reason && <p className="banner warning"><Lock size={16} />{service.reason}</p>}
     {error && <p className="banner error" role="alert">{error}</p>}
     {geoError && ['editor', 'forms'].includes(tab) && <p className="banner warning" role="status">{geoError}</p>}
     <nav className="segments" aria-label={'Разделы ' + service.name}>
-      <button className={tab === 'editor' ? 'active' : ''} onClick={() => setTab('editor')}><FileCode2 size={16} />Конфигурация</button>
+      {!operationsOnly && <button className={tab === 'editor' ? 'active' : ''} onClick={() => setTab('editor')}><FileCode2 size={16} />Конфигурация</button>}
       {service.kind === 'xray' && service.format !== 'yaml' && <button className={tab === 'forms' ? 'active' : ''} onClick={() => setTab('forms')}><Network size={16} />Подключения и правила</button>}
       <button className={tab === 'log' ? 'active' : ''} disabled={busy} onClick={() => { setTab('log'); void loadLogs(); }}><BookOpen size={16} />Журнал</button>
       {service.file && <button className={tab === 'backups' ? 'active' : ''} disabled={busy} onClick={() => { setTab('backups'); void listBackups(); }}><Clock3 size={16} />Копии</button>}
