@@ -1,4 +1,4 @@
-import React, { useContext, useEffect, useRef } from 'react';
+import React, { useContext, useEffect, useRef, useState } from 'react';
 import { Annotation, Compartment, EditorState, Prec } from '@codemirror/state';
 import { EditorView, drawSelection, highlightActiveLine, highlightActiveLineGutter, keymap, lineNumbers } from '@codemirror/view';
 import { defaultKeymap, history, historyKeymap, indentWithTab, lineComment, lineUncomment } from '@codemirror/commands';
@@ -10,7 +10,7 @@ import { json } from '@codemirror/lang-json';
 import { yaml } from '@codemirror/lang-yaml';
 import { oneDark } from '@codemirror/theme-one-dark';
 import { json5Language } from 'codemirror-json5';
-import { Copy, ClipboardPaste, Search, AlignLeft } from 'lucide-react';
+import { Copy, ClipboardPaste, Replace, Search, AlignLeft } from 'lucide-react';
 import { xrayCompletion, xrayLinter } from './xray-editor.mjs';
 import { formatDocument, normalizeLineBreaks } from './editor-format.mjs';
 import { ShortcutContext } from './shortcut-context.jsx';
@@ -42,6 +42,7 @@ function selectedBlock(view) {
 }
 
 export function Editor({ value, format, dark, readOnly, onChange, report, xray, compact = false }) {
+  const [hasSelection, setHasSelection] = useState(false);
   const host = useRef(null);
   const view = useRef(null);
   const theme = useRef(new Compartment());
@@ -80,6 +81,7 @@ export function Editor({ value, format, dark, readOnly, onChange, report, xray, 
       theme.current.of(dark ? oneDark : []), writable.current.of(EditorState.readOnly.of(readOnly)),
       EditorView.contentAttributes.of({ 'aria-label': 'Текст конфигурации', spellcheck: 'false' }),
       EditorView.updateListener.of(update => {
+        if (update.selectionSet || update.docChanged) setHasSelection(!update.state.selection.main.empty);
         if (update.docChanged && !update.transactions.some(transaction => transaction.annotation(external))) {
           change.current(update.state.sliceDoc());
         }
@@ -96,6 +98,7 @@ export function Editor({ value, format, dark, readOnly, onChange, report, xray, 
     extensions.push(EditorState.lineSeparator.of(last.current.includes('\r\n') ? '\r\n' : '\n'));
     const editor = new EditorView({ parent: host.current, state: EditorState.create({ doc: last.current, extensions }) });
     view.current = editor;
+    setHasSelection(false);
     return () => { view.current = null; editor.destroy(); };
   }, [format, Boolean(xray)]);
 
@@ -114,12 +117,17 @@ export function Editor({ value, format, dark, readOnly, onChange, report, xray, 
       if (text) { await window.panel.copy(text); report('Блок скопирован', 'success'); }
     } catch (error) { report(error); }
   };
-  const paste = async () => {
+  const paste = async (replaceSelection = false) => {
     const editor = view.current;
+    if (!editor || editor.state.readOnly) return;
+    const { doc, selection } = editor.state;
+    const range = selection.main;
+    if (replaceSelection && range.empty) return;
     try {
       const text = await window.panel.paste();
-      if (!text || view.current !== editor || editor.state.readOnly) return;
-      const { from, to } = editor.state.selection.main;
+      if (!text || view.current !== editor || editor.state.readOnly ||
+          editor.state.doc !== doc || !editor.state.selection.eq(selection)) return;
+      const { from, to } = replaceSelection ? range : { from: range.head, to: range.head };
       const line = editor.state.doc.lineAt(from);
       const before = line.text.slice(0, from - line.from);
       const content = /^\s*$/.test(before) ? alignBlock(text, before) : text;
@@ -145,6 +153,7 @@ export function Editor({ value, format, dark, readOnly, onChange, report, xray, 
       <span className="format-tag">{format === 'caddyfile' ? 'Caddyfile' : format.toUpperCase()}</span>
       <button onClick={() => void copy()} title="Копировать выделение или блок под курсором"><Copy size={15} />Копировать блок</button>
       <button disabled={readOnly} onClick={() => void paste()}><ClipboardPaste size={15} />Вставить</button>
+      <button disabled={readOnly || !hasSelection} onClick={() => void paste(true)} title="Заменить выделение содержимым буфера обмена"><Replace size={15} />Заменить</button>
       {['json', 'json5', 'yaml'].includes(format) && <button disabled={readOnly} onClick={() => void prettify()} title="Форматировать документ"><AlignLeft size={15} />Pretty Print</button>}
       <span className="editor-shortcut" title="Поиск по тексту"><Search size={14} />{shortcuts.search.replaceAll('+', ' + ')}</span>
     </div>}
