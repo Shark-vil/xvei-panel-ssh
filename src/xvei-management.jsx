@@ -16,10 +16,13 @@ const vpnNames = { amneziawg: 'AmneziaWG', 'wireguard-wss': 'WireGuard over WSS'
 const titles = { 'add-inbound': 'Добавить подключение XVEI', 'inbound-mode': 'Маршрутизация службы', enable: 'Включить VPN',
   port: 'Изменить публичный порт', 'add-client': 'Добавить клиента', disable: 'Отключить VPN',
   'revoke-client': 'Отозвать клиента', config: 'Конфигурация клиента', link: 'Ссылка клиента', command: 'Команда wstunnel',
-  'remove-inbound': 'Удалить подключение XVEI', 'inbound-links': 'Клиентские ссылки XVEI' };
-const reads = ['config', 'link', 'command', 'inbound-links'];
+  'remove-inbound': 'Удалить подключение XVEI', 'inbound-links': 'Клиентские ссылки XVEI',
+  monitor: 'Мониторинг XVEI', 'monitor-init': 'Создать настройки мониторинга',
+  'check-updates': 'Проверка обновлений XVEI', 'update-proxy': 'Обновление службы' };
+const reads = ['config', 'link', 'command', 'inbound-links', 'check-updates'];
+const withOutput = [...reads, 'monitor', 'monitor-init', 'update-proxy'];
 
-export function XveiManagement({ id, capabilities, problem, hasDraft, onMutation, onBusy, report }) {
+export function XveiManagement({ id, capabilities, problem, services, hasDraft, onMutation, onBusy, report }) {
   const [dialog, setDialog] = useState(null);
   const [output, setOutput] = useState('');
   const [form, setForm] = useState({});
@@ -66,12 +69,12 @@ export function XveiManagement({ id, capabilities, problem, hasDraft, onMutation
     if (!readOnly) onBusy(true);
     try {
       const result = await api.xveiAction(id, dialog, form);
-      if (readOnly) setOutput(result.trim() || 'Результат пуст.');
-      else {
-        setDialog(null);
+      if (withOutput.includes(dialog)) setOutput(result.trim() || 'Операция завершена.');
+      else setDialog(null);
+      if (!readOnly) {
         await onMutation();
-        report('Настройки XVEI обновлены', 'success');
-        if (!['add-inbound', 'inbound-mode', 'remove-inbound'].includes(dialog)) await loadVpn(selected);
+        if (!withOutput.includes(dialog)) report('Настройки XVEI обновлены', 'success');
+        if (['enable', 'port', 'disable', 'add-client', 'revoke-client'].includes(dialog)) await loadVpn(selected);
       }
     } catch (error) {
       setError(error.message);
@@ -84,6 +87,16 @@ export function XveiManagement({ id, capabilities, problem, hasDraft, onMutation
   const kind = form.kind;
   return <div className="forms">
     {error && !dialog && <p className="banner error" role="alert">{error}</p>}
+    {(capabilities.monitor || capabilities.checkUpdates || capabilities.proxyUpdates) && <section className="data-card">
+      <div className="section-toolbar"><h3>Обслуживание сервера</h3></div>
+      <div className="inline">
+        {capabilities.monitor && <><button disabled={busy} onClick={() => open('monitor')}>Запустить мониторинг</button>
+          <button disabled={busy} onClick={() => open('monitor-init')}>Создать настройки мониторинга</button></>}
+        {capabilities.checkUpdates && <button disabled={busy} onClick={() => open('check-updates')}>Проверить обновления</button>}
+        {capabilities.proxyUpdates && services.filter(service => ['warp', 'tor'].includes(service.kind)).map(service =>
+          <button key={service.id} disabled={busy} onClick={() => open('update-proxy', service)}>Обновить {service.name}</button>)}
+      </div>
+    </section>}
     <section className="data-card">
       <div className="section-toolbar"><h3><Cable size={17} />Подключения XVEI</h3>
         <button disabled={busy || !capabilities.inbound} onClick={() => open('add-inbound', { kind: 'vless-tls', mode: 'xray' })}><Plus size={16} />Добавить подключение</button>
@@ -129,7 +142,10 @@ export function XveiManagement({ id, capabilities, problem, hasDraft, onMutation
       </div>)}
     </section>
     {dialog && <Modal title={titles[dialog]} wide={Boolean(output)} onClose={() => { if (!busy) { setDialog(null); setOutput(''); } }}>
-      <form className="profile-form" onSubmit={submit}>
+      <form className="profile-form" onSubmit={event => {
+        if (output) { event.preventDefault(); return; }
+        void submit(event);
+      }}>
         <fieldset disabled={busy}>
           {inbound && <>
             <label>Тип подключения<select value={kind} onChange={event => {
@@ -164,6 +180,9 @@ export function XveiManagement({ id, capabilities, problem, hasDraft, onMutation
           {dialog === 'disable' && <p>Отключить {vpnNames[kind]} и отозвать всех его клиентов?</p>}
           {dialog === 'revoke-client' && <p>Отозвать клиента «{form.client}»?</p>}
           {dialog === 'port' && <p className="muted">После изменения порта экспортируйте клиентские профили заново.</p>}
+          {dialog === 'monitor' && !output && <p>Проверить службы и подключения? XVEI применит настройки уведомлений и автоматического восстановления сервера.</p>}
+          {dialog === 'monitor-init' && !output && <p>Создать файл /etc/xvei/monitor.json с настройками по умолчанию?</p>}
+          {dialog === 'update-proxy' && !output && <p>Обновить {form.name} на этом сервере? Во время обновления возможен перерыв в работе службы.</p>}
           {output && <pre className="output">{output}</pre>}
           {error && <p className="banner error" role="alert">{error}</p>}
           <div className="dialog-actions">

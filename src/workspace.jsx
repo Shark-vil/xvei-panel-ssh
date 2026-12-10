@@ -95,6 +95,7 @@ export function Workspace({ profile, dark, report, visible, connected, markDirty
           owned={capabilities?.owned} openXvei={capabilities && (() => setScreen('xvei'))} />
       </div>)}
     {screen === 'xvei' && <XveiManagement id={profile.id} capabilities={capabilities} problem={xveiError}
+      services={services}
       hasDraft={() => Boolean(drafts.current.size)} onBusy={setXveiBusy}
       onMutation={refresh} report={report} />}
     {withTerminal && connected && <div hidden={screen !== 'ssh'}><Suspense fallback={<p className="muted">Загрузка терминала…</p>}>

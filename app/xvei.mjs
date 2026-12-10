@@ -23,7 +23,8 @@ export async function xveiCapabilities(session) {
     { sudo: true });
   const state = metadata.code === 0 ? JSON.parse(metadata.stdout) : {};
   return { ...state, inbound: Boolean(state.configured && /\bxvei add-inbound\b/.test(help)), vpn: /\bxvei vpn enable\b/.test(help),
-    xdns: help.includes('vless-xdns') };
+    xdns: help.includes('vless-xdns'), monitor: /\bxvei monitor\s/.test(help),
+    checkUpdates: /\bxvei check-updates\s/.test(help), proxyUpdates: /\bxvei update-proxy\s/.test(help) };
 }
 
 function value(input, max = 253) {
@@ -86,6 +87,20 @@ export function vpnArgs(action, form) {
 export async function runXvei(session, action, form = {}) {
   const capabilities = await xveiCapabilities(session);
   if (!capabilities) throw new Error('На сервере не найден совместимый XVEI.');
+  if (action === 'monitor' && capabilities.monitor) {
+    // The monitor exits with code 1 when any health check fails.
+    const result = await execute(session, launcher + 'exec "$bin" monitor', [], { sudo: true, timeout: 300000 });
+    const output = [result.stdout.trim(), result.stderr].filter(Boolean).join('\n');
+    if (result.signal || ![0, 1].includes(result.code) || !result.stdout.trim()) {
+      throw new Error(output || 'Не удалось запустить мониторинг XVEI.');
+    }
+    return output;
+  }
+  if (action === 'monitor-init' && capabilities.monitor) return command(session, ['monitor', 'init'], true);
+  if (action === 'check-updates' && capabilities.checkUpdates) return command(session, ['check-updates'], true);
+  if (action === 'update-proxy' && capabilities.proxyUpdates && ['warp', 'tor'].includes(form.kind)) {
+    return command(session, ['update-proxy', form.kind], true);
+  }
   if (action === 'add-inbound') {
     if (!capabilities.inbound || (form.kind === 'vless-xdns' && !capabilities.xdns)) throw new Error('Обновите XVEI на сервере.');
     if (['vless-tls', 'vless-xhttp-tls', 'naive'].includes(form.kind) && !capabilities.domain)
