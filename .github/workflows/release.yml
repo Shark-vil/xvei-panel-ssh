@@ -43,9 +43,10 @@ jobs:
           - runner: macos-15-intel
             arch: x64
             extension: dmg
-          - runner: macos-15
-            arch: arm64
-            extension: dmg
+          # Temporarily disabled: hosted ARM runner often gets stuck starting.
+          # - runner: macos-15
+          #   arch: arm64
+          #   extension: dmg
     runs-on: ${{ matrix.runner }}
     steps:
       - uses: actions/checkout@v4
