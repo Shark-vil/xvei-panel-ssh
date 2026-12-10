@@ -5,6 +5,8 @@ import { ArrowDownUp, ChevronDown, CircleHelp, Laptop, Moon, Plus, Search, Serve
   Settings, RefreshCw, Download } from 'lucide-react';
 import { ProfileDialog, ConnectDialog, Modal } from './dialogs.jsx';
 import { Workspace } from './workspace.jsx';
+import { ShortcutContext } from './shortcut-context.jsx';
+import { defaultShortcuts, readShortcuts, shortcutFromEvent, shortcutLabels } from './shortcuts.mjs';
 import './style.css';
 
 const api = window.panel;
@@ -23,6 +25,10 @@ function App() {
   const [checking, setChecking] = useState(false);
   const [updateError, setUpdateError] = useState('');
   const [autoUpdate, setAutoUpdate] = useState(() => localStorage.getItem('autoUpdate') !== 'off');
+  const [shortcuts, setShortcuts] = useState(() => readShortcuts(localStorage.getItem('editorShortcuts')));
+  const [settingsPage, setSettingsPage] = useState('appearance');
+  const [recording, setRecording] = useState(null);
+  const [shortcutError, setShortcutError] = useState('');
   const updateBusy = useRef(false);
   const dirtyServices = useRef(new Map());
   const [theme, setTheme] = useState(() => localStorage.getItem('theme') || 'system');
@@ -94,6 +100,25 @@ function App() {
     document.documentElement.dataset.theme = dark ? 'dark' : 'light';
     localStorage.setItem('theme', theme);
   }, [dark, theme]);
+  useEffect(() => { localStorage.setItem('editorShortcuts', JSON.stringify(shortcuts)); }, [shortcuts]);
+
+  function recordShortcut(event, id) {
+    event.preventDefault();
+    event.stopPropagation();
+    if (event.key === 'Escape') { setRecording(null); setShortcutError(''); return; }
+    if (['Control', 'Meta', 'Alt', 'Shift'].includes(event.key)) return;
+    const key = shortcutFromEvent(event);
+    if (!key) { setShortcutError('Используйте Ctrl, Alt или ⌘ вместе с буквой, цифрой или F1–F12.'); return; }
+    if (Object.entries(shortcuts).some(([other, value]) => other !== id && value === key)) {
+      setShortcutError('Это сочетание уже назначено другому действию.'); return;
+    }
+    if (/^(Ctrl|Meta)\+(?:A|C|V|X|Z|Y)$/.test(key)) {
+      setShortcutError('Это сочетание используется для редактирования текста.'); return;
+    }
+    setShortcuts(previous => ({ ...previous, [id]: key }));
+    setRecording(null);
+    setShortcutError('');
+  }
 
   const filtered = useMemo(() => profiles.filter(profile =>
     (profile.label + ' ' + profile.host + ' ' + profile.username).toLocaleLowerCase().includes(search.toLocaleLowerCase().trim())),
@@ -179,12 +204,12 @@ function App() {
   const ThemeIcon = themeIcon[theme] ?? Laptop;
   const themeLabels = { system: 'Системная', dark: 'Тёмная', light: 'Светлая' };
 
-  return <div className="app">
+  return <ShortcutContext.Provider value={shortcuts}><div className="app">
     <header className="top">
       <div className="brand"><div className="brand-mark"><Network size={20} /></div><div><strong>XVEI Panel</strong><small>SSH Manager</small></div></div>
       <div className="top-actions">
         <span className="online-count"><i className="status-dot ready" />{tabs.filter(p => connections[p.id]?.status === 'ready').length} подключено</span>
-        {updateInfo?.update && <button className="primary" onClick={() => setDialog({ kind: 'settings' })}><Download size={16} />Доступна {updateInfo.latest}</button>}
+        {updateInfo?.update && <button className="primary" onClick={() => { setSettingsPage('updates'); setDialog({ kind: 'settings' }); }}><Download size={16} />Доступна {updateInfo.latest}</button>}
         <button className="icon-button" title="Настройки" aria-label="Настройки" onClick={() => setDialog({ kind: 'settings' })}><Settings size={19} /></button>
         <button className="icon-button" title="Справка" aria-label="Справка" onClick={() => setDialog({ kind: 'help' })}><CircleHelp size={18} /></button>
       </div>
@@ -264,12 +289,30 @@ function App() {
     {dialog?.kind === 'help' && <Modal title="Управление по SSH" onClose={() => setDialog(null)}>
       <ul className="help-list"><li><Plug size={18} />Нажмите на сервер для подключения. Отметьте несколько профилей, чтобы открыть их одновременно.</li><li><ArrowDownUp size={18} />Копируйте выделенные блоки в редакторе и вставляйте их в других вкладках.</li><li><TerminalIcon size={18} />Откройте «SSH», чтобы работать с сервером вручную.</li></ul>
     </Modal>}
-    {dialog?.kind === 'settings' && <Modal title="Настройки" onClose={() => setDialog(null)}>
-      <div className="profile-form">
+    {dialog?.kind === 'settings' && <Modal title="Настройки" onClose={() => { setDialog(null); setRecording(null); setShortcutError(''); }}>
+      <nav className="settings-nav" aria-label="Разделы настроек">
+        {Object.entries({ appearance: 'Оформление', shortcuts: 'Клавиши', updates: 'Обновления' }).map(([id, label]) =>
+          <button key={id} className={settingsPage === id ? 'active' : ''} aria-current={settingsPage === id ? 'page' : undefined}
+            onClick={() => { setSettingsPage(id); setRecording(null); setShortcutError(''); }}>{label}</button>)}
+      </nav>
+      {settingsPage === 'appearance' && <div className="profile-form">
         <label>Тема оформления<div className="theme-control"><ThemeIcon size={16} />
           <select aria-label="Тема оформления" value={theme} onChange={event => setTheme(event.target.value)}>
             {Object.entries(themeLabels).map(([id, label]) => <option key={id} value={id}>{label}</option>)}
           </select><ChevronDown size={13} /></div></label>
+      </div>}
+      {settingsPage === 'shortcuts' && <div className="profile-form">
+        <p>Клавиши редактора. Нажмите на сочетание и введите новое; Escape отменяет ввод.</p>
+        {Object.entries(shortcutLabels).map(([id, label]) => <div className="shortcut-row" key={id}>
+          <span>{label}</span><button aria-label={`${label}: ${recording === id ? 'нажмите сочетание' : shortcuts[id]}`}
+            aria-pressed={recording === id} onClick={() => { setRecording(id); setShortcutError(''); }}
+            onKeyDown={event => { if (recording === id) recordShortcut(event, id); }}
+            onBlur={() => setRecording(current => current === id ? null : current)}>{recording === id ? 'Нажмите клавиши…' : shortcuts[id]}</button>
+        </div>)}
+        {shortcutError && <p className="banner error" role="alert">{shortcutError}</p>}
+        <div className="dialog-actions"><button onClick={() => { setShortcuts({ ...defaultShortcuts }); setRecording(null); setShortcutError(''); }}>Сбросить клавиши</button></div>
+      </div>}
+      {settingsPage === 'updates' && <div className="profile-form">
         <p>Версия приложения <strong>{version || '…'}</strong></p>
         <label className="check"><input type="checkbox" checked={autoUpdate} onChange={event => setAutoUpdate(event.target.checked)} />Автоматически проверять обновления</label>
         {updateError && <p className="banner error" role="alert">{updateError}</p>}
@@ -279,9 +322,9 @@ function App() {
           <button disabled={checking} onClick={() => void checkUpdates()}><RefreshCw size={16} className={checking ? 'spin' : ''} />Проверить обновления</button>
           <button onClick={() => api.release(updateInfo?.latest).catch(report)}><Download size={16} />{updateInfo?.update ? 'Скачать с GitHub' : 'Релизы GitHub'}</button>
         </div>
-      </div>
+      </div>}
     </Modal>}
-  </div>;
+  </div></ShortcutContext.Provider>;
 }
 
 createRoot(document.getElementById('root')).render(<App />);

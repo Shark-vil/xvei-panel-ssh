@@ -212,6 +212,12 @@ dialog.wide { width: min(780px, calc(100vw - 42px)); }
 dialog::backdrop { background: #11192f70; }
 .dialog-head { display: flex; align-items: center; justify-content: space-between; padding: 11px 17px; border-bottom: 1px solid var(--border); }
 .dialog-body { padding: 15px 17px; }
+.settings-nav { display: flex; flex-wrap: wrap; gap: 5px; margin-bottom: 16px; border-bottom: 1px solid var(--border); padding-bottom: 9px; }
+.settings-nav button { background: transparent; border-color: transparent; color: var(--muted); }
+.settings-nav button.active { background: var(--accent-weak); color: var(--accent); }
+.shortcut-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.shortcut-row button { min-width: 130px; }
+.shortcut-row button[aria-pressed="true"] { border-color: var(--accent); color: var(--accent); }
 .profile-form, .profile-form fieldset { display: grid; gap: 10px; }
 .profile-form fieldset { margin: 0; padding: 0; border: 0; min-width: 0; }
 .profile-form p { color: var(--muted); }

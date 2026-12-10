@@ -1,17 +1,20 @@
-import React, { useEffect, useRef } from 'react';
-import { Annotation, Compartment, EditorState } from '@codemirror/state';
+import React, { useContext, useEffect, useRef } from 'react';
+import { Annotation, Compartment, EditorState, Prec } from '@codemirror/state';
 import { EditorView, drawSelection, highlightActiveLine, highlightActiveLineGutter, keymap, lineNumbers } from '@codemirror/view';
-import { defaultKeymap, history, historyKeymap, indentWithTab } from '@codemirror/commands';
+import { defaultKeymap, history, historyKeymap, indentWithTab, lineComment, lineUncomment } from '@codemirror/commands';
 import { bracketMatching, defaultHighlightStyle, syntaxHighlighting, syntaxTree } from '@codemirror/language';
-import { highlightSelectionMatches, searchKeymap } from '@codemirror/search';
+import { highlightSelectionMatches, openSearchPanel, searchKeymap } from '@codemirror/search';
 import { autocompletion, closeBrackets, closeBracketsKeymap } from '@codemirror/autocomplete';
 import { linter } from '@codemirror/lint';
 import { json } from '@codemirror/lang-json';
 import { yaml } from '@codemirror/lang-yaml';
 import { oneDark } from '@codemirror/theme-one-dark';
 import { json5Language } from 'codemirror-json5';
-import { Copy, ClipboardPaste, Search } from 'lucide-react';
+import { Copy, ClipboardPaste, Search, AlignLeft } from 'lucide-react';
 import { xrayCompletion, xrayLinter } from './xray-editor.mjs';
+import { formatDocument, normalizeLineBreaks } from './editor-format.mjs';
+import { ShortcutContext } from './shortcut-context.jsx';
+import { shortcutFromEvent } from './shortcuts.mjs';
 
 const external = Annotation.define();
 const blockNames = new Set(['Object', 'Array', 'Property', 'BlockMapping', 'BlockSequence', 'FlowMapping', 'FlowSequence']);
@@ -46,6 +49,10 @@ export function Editor({ value, format, dark, readOnly, onChange, report, xray, 
   const change = useRef(onChange);
   const assist = useRef(xray);
   const last = useRef(value);
+  const shortcuts = useContext(ShortcutContext);
+  const bindings = useRef(shortcuts);
+  const formatAction = useRef(null);
+  bindings.current = shortcuts;
   change.current = onChange;
   last.current = value;
   assist.current = xray;
@@ -54,7 +61,22 @@ export function Editor({ value, format, dark, readOnly, onChange, report, xray, 
     const extensions = [
       lineNumbers(), drawSelection(), history(), highlightActiveLine(), highlightActiveLineGutter(),
       bracketMatching(), highlightSelectionMatches(), syntaxHighlighting(defaultHighlightStyle, { fallback: true }),
-      keymap.of([...defaultKeymap, ...historyKeymap, ...searchKeymap, indentWithTab]),
+      Prec.highest(EditorView.domEventHandlers({ keydown(event, editor) {
+        const key = shortcutFromEvent(event);
+        if (!key) return false;
+        const action = Object.keys(bindings.current).find(id => bindings.current[id] === key);
+        if (!action) return false;
+        if (action === 'search') openSearchPanel(editor);
+        else if (!editor.state.readOnly && action === 'comment') lineComment(editor);
+        else if (!editor.state.readOnly && action === 'uncomment') lineUncomment(editor);
+        else if (!editor.state.readOnly && action === 'format') void formatAction.current?.();
+        event.preventDefault();
+        return true;
+      } })),
+      keymap.of([...defaultKeymap.filter(binding => binding.key !== 'Mod-/' && binding.key !== 'Shift-Mod-k'),
+        ...historyKeymap, ...searchKeymap.filter(binding => binding.key !== 'Mod-f'), indentWithTab]),
+      EditorState.languageData.of(() => [{ commentTokens: { line: format === 'yaml' || format === 'ini' || format === 'caddyfile' ? '#' : '//' } }]),
+      EditorView.clipboardInputFilter.of((text, state) => normalizeLineBreaks(text, state.lineBreak)),
       theme.current.of(dark ? oneDark : []), writable.current.of(EditorState.readOnly.of(readOnly)),
       EditorView.contentAttributes.of({ 'aria-label': 'Текст конфигурации', spellcheck: 'false' }),
       EditorView.updateListener.of(update => {
@@ -101,17 +123,30 @@ export function Editor({ value, format, dark, readOnly, onChange, report, xray, 
       const line = editor.state.doc.lineAt(from);
       const before = line.text.slice(0, from - line.from);
       const content = /^\s*$/.test(before) ? alignBlock(text, before) : text;
-      const insert = editor.state.toText(content.replace(/\r?\n/g, editor.state.lineBreak));
+      const insert = editor.state.toText(normalizeLineBreaks(content, editor.state.lineBreak));
       editor.dispatch({ changes: { from, to, insert }, selection: { anchor: from + insert.length }, scrollIntoView: true });
       editor.focus();
     } catch (error) { report(error); }
   };
+  const prettify = async () => {
+    const editor = view.current;
+    if (!editor || editor.state.readOnly || !['json', 'json5', 'yaml'].includes(format)) return;
+    const original = editor.state.sliceDoc();
+    try {
+      const formatted = await formatDocument(original, format, editor.state.lineBreak);
+      if (view.current !== editor || editor.state.readOnly || editor.state.sliceDoc() !== original) return;
+      editor.dispatch({ changes: { from: 0, to: editor.state.doc.length, insert: formatted }, userEvent: 'input.format' });
+      editor.focus();
+    } catch (error) { report(error); }
+  };
+  formatAction.current = prettify;
   return <div className={compact ? 'editor-frame object-editor-frame' : 'editor-frame'}>
     {!compact && <div className="editor-tools">
       <span className="format-tag">{format === 'caddyfile' ? 'Caddyfile' : format.toUpperCase()}</span>
       <button onClick={() => void copy()} title="Копировать выделение или блок под курсором"><Copy size={15} />Копировать блок</button>
       <button disabled={readOnly} onClick={() => void paste()}><ClipboardPaste size={15} />Вставить</button>
-      <span className="editor-shortcut" title="Поиск по тексту"><Search size={14} />Ctrl/⌘ + F</span>
+      {['json', 'json5', 'yaml'].includes(format) && <button disabled={readOnly} onClick={() => void prettify()} title="Форматировать документ"><AlignLeft size={15} />Pretty Print</button>}
+      <span className="editor-shortcut" title="Поиск по тексту"><Search size={14} />{shortcuts.search.replaceAll('+', ' + ')}</span>
     </div>}
     <div className="editor-host" ref={host} />
   </div>;
