@@ -7,6 +7,7 @@ import { Modal } from './dialogs.jsx';
 import { XrayForms } from './xray-forms.jsx';
 import { XveiManagement } from './xvei-management.jsx';
 import { Firewall } from './firewall.jsx';
+import { SocksTests } from './socks-tests.jsx';
 import { ShortcutContext } from './shortcut-context.jsx';
 import { shortcutFromEvent } from './shortcuts.mjs';
 
@@ -27,6 +28,7 @@ export function Workspace({ profile, dark, report, visible, connected, markDirty
   const [scanned, setScanned] = useState(false);
   const [error, setError] = useState('');
   const [withTerminal, setWithTerminal] = useState(false);
+  const [withSocksTests, setWithSocksTests] = useState(false);
   const [capabilities, setCapabilities] = useState(null);
   const [xveiError, setXveiError] = useState('');
   const [xveiBusy, setXveiBusy] = useState(false);
@@ -52,7 +54,7 @@ export function Workspace({ profile, dark, report, visible, connected, markDirty
       setXveiError(xvei.error);
       setScanned(true);
       setRevision(current => current + 1);
-      setScreen(current => ['ssh', 'xvei', 'ufw'].includes(current) || found.some(service => service.id === current) ? current : 'overview');
+      setScreen(current => ['ssh', 'socks', 'xvei', 'ufw'].includes(current) || found.some(service => service.id === current) ? current : 'overview');
     } catch (error) { setError(error.message); }
     finally { scanning.current = false; setLoading(false); }
   }
@@ -74,6 +76,7 @@ export function Workspace({ profile, dark, report, visible, connected, markDirty
         title={service.label} disabled={xveiBusy} onClick={() => open(service)}><Icon size={16} />{service.name}{services.filter(item => item.kind === service.kind).length > 1 && <small>{service.label}</small>}</button>; })}
       {(capabilities || xveiError) && <button className={screen === 'xvei' ? 'active' : ''} onClick={() => setScreen('xvei')}><Cable size={17} />XVEI</button>}
       <button className={screen === 'ufw' ? 'active' : ''} onClick={() => setScreen('ufw')}><Lock size={16} />UFW</button>
+      <button className={screen === 'socks' ? 'active' : ''} onClick={() => { setWithSocksTests(true); setScreen('socks'); }}><Activity size={16} />Тесты SOCKS</button>
       <button disabled={xveiBusy} className={screen === 'ssh' ? 'active terminal-tab' : 'terminal-tab'} onClick={() => { setWithTerminal(true); setScreen('ssh'); }}><SquareTerminal size={17} />SSH</button>
     </nav>
     {error && <p role="alert" className="banner error">{error}</p>}
@@ -103,6 +106,7 @@ export function Workspace({ profile, dark, report, visible, connected, markDirty
       hasDraft={() => Boolean(drafts.current.size)} onBusy={setXveiBusy}
       onMutation={refresh} report={report} />}
     {screen === 'ufw' && connected && <Firewall id={profile.id} />}
+    {withSocksTests && connected && <div hidden={screen !== 'socks'}><SocksTests id={profile.id} revision={revision} /></div>}
     {withTerminal && connected && <div hidden={screen !== 'ssh'}><Suspense fallback={<p className="muted">Загрузка терминала…</p>}>
       <Terminal id={profile.id} visible={visible && screen === 'ssh'} report={report} />
     </Suspense></div>}

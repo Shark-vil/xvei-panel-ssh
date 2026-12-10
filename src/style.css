@@ -189,6 +189,11 @@ button.service-card:hover { border-color: var(--accent); background: var(--panel
 .dns-form { display: grid; margin: 12px 0; gap: 10px; }
 .dns-form label { max-width: 400px; }
 .dns-form button { justify-self: start; }
+.socks-fields { display: grid; grid-template-columns: repeat(auto-fit, minmax(120px, 1fr)); gap: 10px; }
+.socks-results { list-style: none; padding: 0; margin: 0; }
+.socks-results li { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 10px 0; border-top: 1px solid var(--border); }
+.socks-results p { margin: 4px 0 0; overflow-wrap: anywhere; }
+.socks-results .socks-error { color: var(--red); }
 .forms { display: grid; gap: 10px; }
 .data-card { border: 1px solid var(--border); padding: 0 12px 10px; border-radius: 9px; }
 .data-row { display: flex; gap: 8px; align-items: center; padding: 4px 0; border-top: 1px solid var(--border); }
