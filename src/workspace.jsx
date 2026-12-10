@@ -134,6 +134,7 @@ function Service({ profileId, service, dark, report, refresh, markDirty, revisio
   const [confirm, setConfirm] = useState(null);
   const [domain, setDomain] = useState('');
   const [dns, setDns] = useState('');
+  const [geoError, setGeoError] = useState('');
   const Icon = icons[service.kind];
   const dirty = Boolean(base && draft !== base.text);
   const readOnly = service.readOnly;
@@ -147,8 +148,12 @@ function Service({ profileId, service, dark, report, refresh, markDirty, revisio
         if (cached && Date.now() < cached.expires) return cached.result;
         const entry = {
           expires: Date.now() + 120000,
-          result: api.geoAssets(profileId, service.id, file).catch(() => {
+          result: api.geoAssets(profileId, service.id, file).then(values => {
+            setGeoError('');
+            return values;
+          }).catch(error => {
             requests.delete(file);
+            setGeoError(error.message);
             return [];
           })
         };
@@ -169,6 +174,7 @@ function Service({ profileId, service, dark, report, refresh, markDirty, revisio
     finally { setBusy(false); }
   };
   const load = () => run(async () => {
+    setGeoError('');
     const config = await api.config(profileId, service.id);
     setBase(config);
     setDraft(config.text);
@@ -218,6 +224,7 @@ function Service({ profileId, service, dark, report, refresh, markDirty, revisio
     </div>
     {readOnly && <p className="banner warning"><Lock size={16} />{service.reason}</p>}
     {error && <p className="banner error" role="alert">{error}</p>}
+    {geoError && ['editor', 'forms'].includes(tab) && <p className="banner warning" role="status">{geoError}</p>}
     <nav className="segments" aria-label={'Разделы ' + service.name}>
       <button className={tab === 'editor' ? 'active' : ''} onClick={() => setTab('editor')}><FileCode2 size={16} />Конфигурация</button>
       {service.kind === 'xray' && service.format !== 'yaml' && <button className={tab === 'forms' ? 'active' : ''} onClick={() => setTab('forms')}><Network size={16} />Подключения и правила</button>}

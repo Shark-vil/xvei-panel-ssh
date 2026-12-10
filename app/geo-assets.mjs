@@ -59,7 +59,8 @@ export async function geoAssets(session, service, directory, profileId, name) {
   const args = [service.target, service.bin, service.workingDir];
   if (name === undefined) {
     const result = await execute(session, script, [...args, 'list'], { sudo: true });
-    return result.code === 0 && !result.signal ? result.stdout.split('\n').filter(validName) : [];
+    if (result.code !== 0 || result.signal) throw new Error(result.stderr || 'Не удалось прочитать список файлов геоданных.');
+    return result.stdout.split('\n').filter(validName);
   }
   const key = digest(JSON.stringify([profileId, session.observed, service.id, name]));
   if (pending.has(key)) return pending.get(key);
@@ -69,11 +70,14 @@ export async function geoAssets(session, service, directory, profileId, name) {
     try { cached = JSON.parse(await readFile(path, 'utf8')); } catch {}
     const hash = await execute(session, script, [...args, 'hash', name, String(maxBytes)], { sudo: true });
     const fingerprint = hash.stdout.trim();
-    if (hash.code !== 0 || hash.signal || !/^[a-f0-9]{64}$/.test(fingerprint)) return [];
+    if (hash.code !== 0 || hash.signal || !/^[a-f0-9]{64}$/.test(fingerprint)) {
+      throw new Error(hash.stderr || 'Не удалось получить контрольную сумму ' + name + '.');
+    }
     if (fingerprint === cached?.fingerprint && Array.isArray(cached.tags) && cached.tags.every(validTag)) return cached.tags;
     const result = await execute(session, script, [...args, 'read', name, String(maxBytes)],
       { sudo: true, binaryLimit: maxBytes + 1, timeout: 60000 });
-    if (result.code !== 0 || result.signal || digest(result.stdout) !== fingerprint) return [];
+    if (result.code !== 0 || result.signal) throw new Error(result.stderr || 'Не удалось скачать ' + name + '.');
+    if (digest(result.stdout) !== fingerprint) throw new Error(name + ' изменился во время загрузки. Повторите ввод.');
     const tags = geoTags(result.stdout);
     const temp = path + '.' + randomUUID();
     try {

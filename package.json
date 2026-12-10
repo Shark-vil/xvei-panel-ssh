@@ -1,6 +1,6 @@
 {
   "name": "xvei-panel-ssh",
-  "version": "1.1.0",
+  "version": "1.1.1",
   "private": true,
   "description": "Desktop SSH manager for Xray and related tunnel services",
   "author": "Shark-vil",

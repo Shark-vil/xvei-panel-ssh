@@ -31,7 +31,7 @@ function jsonPath(state, node) {
 }
 
 function jsonContext(state, pos) {
-  const tree = syntaxTree(state);
+  const tree = ensureSyntaxTree(state, pos, 50) || syntaxTree(state);
   let node = tree.resolveInner(pos, -1);
   if (node.name.endsWith('Comment')) return;
   if (node.name === 'String' || node.name === 'PropertyName') {

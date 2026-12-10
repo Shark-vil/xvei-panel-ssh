@@ -4,6 +4,7 @@
   --canvas: #f4f6fb; --bar: #fff; --panel: #fff; --soft: #f6f7fb; --subtle: #edf0f7;
   --text: #192234; --muted: #647087; --faint: #7d879a; --border: #dfe4ee;
   --accent: #444ed8; --accent-hover: #3740ba; --accent-weak: #eceeff; --on-accent: #fff;
+  --editor-selection: #a9c5ff; --editor-active-line: #444ed818;
   --green: #178766; --green-weak: #e6f6ef; --red: #b63852; --red-weak: #ffedf1;
   --warn: #8a570d; --warn-weak: #fff3da; --shadow: 0 16px 54px #2936571a;
 }
@@ -12,6 +13,7 @@
   --canvas: #111623; --bar: #171d2b; --panel: #1b2232; --soft: #20283a; --subtle: #252f43;
   --text: #eef1fa; --muted: #a4afc6; --faint: #9ba6bc; --border: #303a50;
   --accent: #aab0ff; --accent-hover: #c1c5ff; --accent-weak: #2b3257; --on-accent: #161a42;
+  --editor-selection: #3b63a0; --editor-active-line: #aab0ff1a;
   --green: #60d9ae; --green-weak: #173c36; --red: #ff9aab; --red-weak: #452839;
   --warn: #ffd28b; --warn-weak: #433322; --shadow: 0 16px 54px #0005;
 }
@@ -159,7 +161,12 @@ button.service-card:hover { border-color: var(--accent); background: var(--panel
 .editor-shortcut { color: var(--muted); margin-left: auto; font-size: 11px; display: inline-flex; align-items: center; gap: 6px; }
 .editor-host .cm-editor { height: clamp(270px, 47vh, 640px); background: var(--panel); font-size: 13px; }
 .editor-host .cm-gutters { background: var(--soft); color: var(--faint); border-color: var(--border); }
-.editor-host .cm-activeLine, .editor-host .cm-activeLineGutter { background: var(--accent-weak); }
+.editor-host .cm-activeLine { background: var(--editor-active-line); }
+.editor-host .cm-activeLineGutter { background: var(--accent-weak); }
+.editor-host .cm-editor > .cm-scroller > .cm-selectionLayer .cm-selectionBackground,
+.editor-host .cm-editor.cm-focused > .cm-scroller > .cm-selectionLayer .cm-selectionBackground {
+  background-color: var(--editor-selection);
+}
 .editor-host .cm-focused { outline: none; }
 .editor-host .cm-scroller { font-family: "Cascadia Mono", Consolas, Menlo, monospace; }
 .object-editor-frame .editor-host .cm-editor { height: 240px; }

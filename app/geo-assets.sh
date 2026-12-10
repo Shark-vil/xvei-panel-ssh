@@ -47,7 +47,14 @@ fi
 for dir do
   path="$root$dir/$name"
   [ -e "$path" ] || continue
-  [ -f "$path" ] && [ "$(stat -Lc %s -- "$path")" -le "$limit" ] || exit 2
+  if [ ! -f "$path" ] || [ ! -r "$path" ]; then
+    printf 'Файл недоступен для чтения: %s\n' "$path" >&2
+    exit 2
+  fi
+  if [ "$(stat -Lc %s -- "$path")" -gt "$limit" ]; then
+    printf 'Размер файла превышает 64 МБ: %s\n' "$path" >&2
+    exit 2
+  fi
   case "$action" in
     hash) sha256sum -- "$path" | cut -d ' ' -f 1 ;;
     read) head -c "$((limit + 1))" -- "$path" ;;
@@ -55,4 +62,5 @@ for dir do
   esac
   exit
 done
+printf 'Файл %s не найден в каталогах ресурсов Xray.\n' "$name" >&2
 exit 2
