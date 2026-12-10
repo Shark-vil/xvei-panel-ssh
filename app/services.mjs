@@ -71,6 +71,7 @@ export function dockerService(metadata) {
     id: 'docker:' + metadata.Id, kind, name: serviceNames[kind], target: metadata.Id, container,
     runtime: 'docker', state: metadata.State.Running ? 'active' : metadata.State.Status,
     detail: metadata.State.Health?.Status || metadata.State.Status,
+    ...(kind === 'warp' && { socksBindings: metadata.PortBindings?.['1080/tcp'] || [] }),
     readOnly: true, external: vpn, reason: vpn ? 'Управление клиентами и настройками доступно во вкладке XVEI.' : ''
   };
   if (!['xdns', 'xray-xdns', 'xvei-xdns'].includes(container)) return;
@@ -123,7 +124,7 @@ export async function discover(session) {
       if (kind === 'tor') break;
     }
   }
-  const dockerFormat = '{"Id":{{json .Id}},"Name":{{json .Name}},"Path":{{json .Path}},"Args":{{json .Args}},"Image":{{json .Image}},"User":{{json .Config.User}},"State":{{json .State}},"Mounts":{{json .Mounts}},"External":{{json (index .Config.Labels "org.xvei.service")}},"Vpn":{{json (index .Config.Labels "org.xvei.vpn")}}}';
+  const dockerFormat = '{"Id":{{json .Id}},"Name":{{json .Name}},"Path":{{json .Path}},"Args":{{json .Args}},"Image":{{json .Image}},"User":{{json .Config.User}},"State":{{json .State}},"Mounts":{{json .Mounts}},"PortBindings":{{json .HostConfig.PortBindings}},"External":{{json (index .Config.Labels "org.xvei.service")}},"Vpn":{{json (index .Config.Labels "org.xvei.vpn")}}}';
   const docker = await execute(session, 'command -v docker >/dev/null && docker inspect --type container --format "$1" xdns xray-xdns xvei-xdns xvei-amneziawg xvei-wireguard-wss warp-xray',
     [dockerFormat], { sudo: true });
   for (const line of docker.stdout.trim().split(/\r?\n/).filter(Boolean)) {

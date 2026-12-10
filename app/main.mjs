@@ -10,6 +10,7 @@ import { runXvei, xveiCapabilities } from './xvei.mjs';
 import { firewall } from './ufw.mjs';
 import { geoAssets } from './geo-assets.mjs';
 import { regexpErrors } from './xray-regexp.mjs';
+import { listSocksEndpoints, runSocksTest } from './socks.mjs';
 
 const indexPath = fileURLToPath(new URL('../dist/index.html', import.meta.url));
 const indexUrl = pathToFileURL(indexPath).href;
@@ -125,6 +126,8 @@ handle('session:connect', async (id, credentials = {}, confirmed) => {
   } finally { connecting.delete(id); }
 });
 handle('session:disconnect', endSession);
+handle('socks:list', id => listSocksEndpoints(requireSession(id)));
+handle('socks:test', (id, endpoint, kind) => runSocksTest(requireSession(id), endpoint, kind));
 handle('app:version', () => app.getVersion());
 let updateRequest;
 handle('app:update', () => {

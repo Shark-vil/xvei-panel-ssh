@@ -15,6 +15,7 @@ contextBridge.exposeInMainWorld('panel', {
   profiles: invoke('profiles:list'), saveProfile: invoke('profiles:save'), deleteProfile: invoke('profiles:delete'),
   keyFile: invoke('profiles:key'), connect: invoke('session:connect'), disconnect: invoke('session:disconnect'),
   inventory: invoke('session:inventory'), onSession: listen('session:event'),
+  socksEndpoints: invoke('socks:list'), socksTest: invoke('socks:test'),
   version: invoke('app:version'), update: invoke('app:update'), release: invoke('app:release'),
   xveiCapabilities: invoke('xvei:capabilities'), xveiAction: invoke('xvei:action'),
   firewall: invoke('firewall:request'),
