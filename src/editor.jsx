@@ -4,10 +4,14 @@ import { EditorView, drawSelection, highlightActiveLine, highlightActiveLineGutt
 import { defaultKeymap, history, historyKeymap, indentWithTab } from '@codemirror/commands';
 import { bracketMatching, defaultHighlightStyle, syntaxHighlighting, syntaxTree } from '@codemirror/language';
 import { highlightSelectionMatches, searchKeymap } from '@codemirror/search';
+import { autocompletion, closeBrackets, closeBracketsKeymap } from '@codemirror/autocomplete';
+import { linter } from '@codemirror/lint';
 import { json } from '@codemirror/lang-json';
 import { yaml } from '@codemirror/lang-yaml';
 import { oneDark } from '@codemirror/theme-one-dark';
+import { json5Language } from 'codemirror-json5';
 import { Copy, ClipboardPaste, Search } from 'lucide-react';
+import { xrayCompletion, xrayLinter } from './xray-editor.mjs';
 
 const external = Annotation.define();
 const blockNames = new Set(['Object', 'Array', 'Property', 'BlockMapping', 'BlockSequence', 'FlowMapping', 'FlowSequence']);
@@ -34,15 +38,17 @@ function selectedBlock(view) {
   return view.state.doc.lineAt(from).text;
 }
 
-export function Editor({ value, format, dark, readOnly, onChange, report }) {
+export function Editor({ value, format, dark, readOnly, onChange, report, xray, compact = false }) {
   const host = useRef(null);
   const view = useRef(null);
   const theme = useRef(new Compartment());
   const writable = useRef(new Compartment());
   const change = useRef(onChange);
+  const assist = useRef(xray);
   const last = useRef(value);
   change.current = onChange;
   last.current = value;
+  assist.current = xray;
 
   useEffect(() => {
     const extensions = [
@@ -58,12 +64,18 @@ export function Editor({ value, format, dark, readOnly, onChange, report }) {
       })
     ];
     if (format === 'yaml') extensions.push(yaml());
-    if (format === 'json' || format === 'json5') extensions.push(json());
+    if (format === 'json') extensions.push(json());
+    if (format === 'json5') extensions.push(json5Language,
+      json5Language.data.of({ commentTokens: { line: '//', block: { open: '/*', close: '*/' } } }));
+    if (xray) extensions.push(closeBrackets(), keymap.of(closeBracketsKeymap),
+      autocompletion({ override: [xrayCompletion(format, () => assist.current)],
+        activateOnCompletion: option => option.label.endsWith(':') }),
+      linter(xrayLinter(format, () => assist.current)));
     extensions.push(EditorState.lineSeparator.of(last.current.includes('\r\n') ? '\r\n' : '\n'));
     const editor = new EditorView({ parent: host.current, state: EditorState.create({ doc: last.current, extensions }) });
     view.current = editor;
     return () => { view.current = null; editor.destroy(); };
-  }, [format]);
+  }, [format, Boolean(xray)]);
 
   useEffect(() => {
     const editor = view.current;
@@ -94,13 +106,13 @@ export function Editor({ value, format, dark, readOnly, onChange, report }) {
       editor.focus();
     } catch (error) { report(error); }
   };
-  return <div className="editor-frame">
-    <div className="editor-tools">
+  return <div className={compact ? 'editor-frame object-editor-frame' : 'editor-frame'}>
+    {!compact && <div className="editor-tools">
       <span className="format-tag">{format === 'caddyfile' ? 'Caddyfile' : format.toUpperCase()}</span>
       <button onClick={() => void copy()} title="Копировать выделение или блок под курсором"><Copy size={15} />Копировать блок</button>
       <button disabled={readOnly} onClick={() => void paste()}><ClipboardPaste size={15} />Вставить</button>
       <span className="editor-shortcut" title="Поиск по тексту"><Search size={14} />Ctrl/⌘ + F</span>
-    </div>
+    </div>}
     <div className="editor-host" ref={host} />
   </div>;
 }

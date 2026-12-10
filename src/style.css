@@ -51,7 +51,6 @@ input:not([type=checkbox]), select, textarea {
 }
 input[type=checkbox] { accent-color: var(--accent); width: 15px; height: 15px; flex: none; margin: 0; }
 textarea { min-height: 84px; resize: vertical; }
-.object-editor { min-height: 220px; font-family: "Cascadia Mono", Consolas, monospace; }
 input::placeholder, textarea::placeholder { color: var(--faint); }
 label { font-weight: 600; }
 label:not(.check, .search) { display: grid; gap: 5px; }
@@ -163,6 +162,9 @@ button.service-card:hover { border-color: var(--accent); background: var(--panel
 .editor-host .cm-activeLine, .editor-host .cm-activeLineGutter { background: var(--accent-weak); }
 .editor-host .cm-focused { outline: none; }
 .editor-host .cm-scroller { font-family: "Cascadia Mono", Consolas, Menlo, monospace; }
+.object-editor-frame .editor-host .cm-editor { height: 240px; }
+.xray-list-field { display: grid; align-content: start; gap: 5px; min-width: 0; }
+.xray-regexp-error { color: var(--red); overflow-wrap: anywhere; }
 .terminal-host { background: #101622; height: clamp(340px, 58vh, 700px); padding: 10px; border-radius: 9px; }
 .terminal-host .xterm { height: 100%; }
 .terminal-shortcuts { color: var(--muted); font-size: 11px; margin-top: 8px; }

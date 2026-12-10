@@ -18,6 +18,7 @@ contextBridge.exposeInMainWorld('panel', {
   version: invoke('app:version'), update: invoke('app:update'), release: invoke('app:release'),
   xveiCapabilities: invoke('xvei:capabilities'), xveiAction: invoke('xvei:action'),
   config: invoke('service:config'), apply: invoke('service:apply'), action: invoke('service:action'),
+  geoAssets: invoke('service:geo-assets'), regexpErrors: invoke('config:regexps'),
   logs: invoke('service:logs'), backups: invoke('service:backups'), backup: invoke('service:backup'),
   dns: invoke('service:dns'), shellStart: invoke('shell:start'), shellWrite: invoke('shell:write'),
   shellResize: invoke('shell:resize'), shellStop: invoke('shell:stop'), onShell: listen('shell:event'),

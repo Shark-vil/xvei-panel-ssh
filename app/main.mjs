@@ -1,11 +1,14 @@
 import { app, BrowserWindow, clipboard, dialog, ipcMain, nativeTheme, shell } from 'electron';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { createHash } from 'node:crypto';
+import { join } from 'node:path';
 import { connect } from './ssh.mjs';
 import { deleteProfile, findProfile, openVault, pinFingerprint, saveProfile, vaultState } from './profiles.mjs';
 import { applyConfig, backupConfig, backupList, discover, remoteConfig, serviceAction, serviceLogs, xdnsLookup } from './services.mjs';
 import { checkLatest, updatePage } from './updates.mjs';
 import { runXvei, xveiCapabilities } from './xvei.mjs';
+import { geoAssets } from './geo-assets.mjs';
+import { regexpErrors } from './xray-regexp.mjs';
 
 const indexPath = fileURLToPath(new URL('../dist/index.html', import.meta.url));
 const indexUrl = pathToFileURL(indexPath).href;
@@ -144,6 +147,9 @@ handle('session:inventory', async id => {
   return session.services.map(service => ({ ...service, label: service.container || service.target }));
 });
 handle('service:config', (id, service) => withService(id, service, remoteConfig));
+handle('service:geo-assets', (id, service, file) =>
+  withService(id, service, (session, info) => geoAssets(session, info, join(app.getPath('userData'), 'geo-tags'), id, file)));
+handle('config:regexps', regexpErrors);
 handle('service:apply', (id, service, text, baseHash, validation) =>
   withService(id, service, (session, info) => applyConfig(session, info, text, baseHash, validation === true), true));
 handle('service:action', (id, service, action) =>

@@ -137,6 +137,26 @@ function Service({ profileId, service, dark, report, refresh, markDirty, revisio
   const Icon = icons[service.kind];
   const dirty = Boolean(base && draft !== base.text);
   const readOnly = service.readOnly;
+  const isXray = service.kind === 'xray';
+  const geo = useMemo(() => {
+    if (!isXray || !base) return undefined;
+    const requests = new Map();
+    return {
+      load(file) {
+        const cached = requests.get(file);
+        if (cached && Date.now() < cached.expires) return cached.result;
+        const entry = {
+          expires: Date.now() + 120000,
+          result: api.geoAssets(profileId, service.id, file).catch(() => {
+            requests.delete(file);
+            return [];
+          })
+        };
+        requests.set(file, entry);
+        return entry.result;
+      }
+    };
+  }, [profileId, service.id, isXray, base, revision]);
   useEffect(() => {
     markDirty(profileId, service.id, dirty);
     return () => markDirty(profileId, service.id, false);
@@ -217,10 +237,12 @@ function Service({ profileId, service, dark, report, refresh, markDirty, revisio
     </div>}
     {tab === 'editor' && (base
       ? <Suspense fallback={<p className="muted">Загрузка редактора…</p>}>
-        <Editor value={draft} format={service.format} dark={dark} readOnly={readOnly || busy} onChange={setDraft} report={report} />
+        <Editor value={draft} format={service.format} dark={dark} readOnly={readOnly || busy} onChange={setDraft} report={report}
+          xray={isXray ? { geo } : undefined} />
       </Suspense>
       : <div className="blank compact"><FileCode2 size={28} /><p>{busy ? 'Чтение файла…' : 'Конфигурация недоступна'}</p></div>)}
-    {tab === 'forms' && base && <XrayForms text={draft} update={setDraft} disabled={readOnly || busy} report={report} owned={owned} />}
+    {tab === 'forms' && base && <XrayForms text={draft} update={setDraft} disabled={readOnly || busy} report={report}
+      owned={owned} dark={dark} geo={geo} />}
     {tab === 'log' && <>
       <div className="section-toolbar"><h3>Последние записи</h3><button disabled={busy} onClick={() => void loadLogs()}><RefreshCw size={15} />Обновить</button></div>
       <pre className="output">{logs || (busy ? 'Загрузка…' : 'Журнал пуст')}</pre>

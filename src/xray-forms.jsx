@@ -1,31 +1,38 @@
-import React, { useMemo, useState } from 'react';
+import React, { lazy, Suspense, useMemo, useState } from 'react';
 import { Copy, Globe2, Pencil, Plus, Route, Trash2, Users } from 'lucide-react';
 import JSON5 from 'json5';
-import { applyEdits, modify, parse as parseJsonc } from 'jsonc-parser';
+import { applyEdits, findNodeAtLocation, modify, parse as parseJsonc, parseTree } from 'jsonc-parser';
 import { inspectConfig } from '../app/config.mjs';
 import { Modal } from './dialogs.jsx';
+import { XrayInput } from './xray-input.jsx';
+import { xrayValues } from './xray-assist.mjs';
+
+const Editor = lazy(() => import('./editor.jsx').then(module => ({ default: module.Editor })));
 
 const incoming = ['vless', 'vmess', 'trojan'];
-const inboundProtocols = [...incoming, 'socks', 'http', 'shadowsocks'];
-const outgoing = ['freedom', 'blackhole', 'socks', 'http', 'vless'];
 const list = value => Array.isArray(value) ? value : [];
 const defaultTag = (item, index) => item?.tag || '#' + (index + 1);
 const editFields = {
   inbounds: { tag: 'Тег', listen: 'Адрес или сокет', port: 'Порт', protocol: 'Протокол',
-    'streamSettings.network': 'Транспорт', 'streamSettings.security': 'Защита' },
-  outbounds: { tag: 'Тег', protocol: 'Протокол', sendThrough: 'Исходящий IP' },
-  routing: { outboundTag: 'Исходящее подключение', balancerTag: 'Балансировщик', domain: 'Домены',
-    ip: 'IP и сети', inboundTag: 'Входящие теги', sourceIP: 'IP источника', port: 'Порты назначения', network: 'Сеть' },
+    'streamSettings.method': 'Метод транспорта', 'streamSettings.network': 'Транспорт (network)', 'streamSettings.security': 'Защита' },
+  outbounds: { tag: 'Тег', protocol: 'Протокол', sendThrough: 'Исходящий IP', targetStrategy: 'Стратегия назначения',
+    'streamSettings.method': 'Метод транспорта', 'streamSettings.network': 'Транспорт (network)',
+    'streamSettings.security': 'Защита' },
+  routing: { type: 'Тип', outboundTag: 'Исходящее подключение', balancerTag: 'Балансировщик', domain: 'Домены',
+    ip: 'IP и сети', inboundTag: 'Входящие теги', user: 'Пользователи', sourceIP: 'IP источника',
+    port: 'Порты назначения', network: 'Сеть', protocol: 'Протоколы' },
+  routingConfig: { domainStrategy: 'Стратегия разрешения доменов' },
   clients: { email: 'Идентификатор', flow: 'Flow', id: 'UUID', password: 'Пароль' }
 };
-const rowLists = new Set(['domain', 'ip', 'inboundTag', 'sourceIP']);
+const rowLists = new Set(['domain', 'ip', 'inboundTag', 'sourceIP', 'user']);
 const displayValue = value => Array.isArray(value) ? value.join('\n') : value ?? '';
 const fieldPath = key => key.split('.').map(part => /^\d+$/.test(part) ? Number(part) : part);
 const fieldValue = (object, key) => fieldPath(key).reduce((parent, part) => parent?.[part], object);
-function fieldEdit(key, value) {
+function fieldEdit(key, value, section) {
   if (!value) return undefined;
   if (key.split('.').at(-1) === 'port' && /^\d+$/.test(value)) return Number(value);
-  return rowLists.has(key) ? value.split(/[\r\n]+/).map(entry => entry.trim()).filter(Boolean) : value;
+  return rowLists.has(key) || section === 'routing' && key === 'protocol'
+    ? value.split(/[\r\n]+/).map(entry => entry.trim()).filter(Boolean) : value;
 }
 
 function editedObject(raw) {
@@ -41,9 +48,11 @@ function newInbound(form, tag, port) {
   const inbound = { tag, listen: form.listen?.trim() || '127.0.0.1', port, protocol, settings };
   if (!incoming.includes(protocol)) return inbound;
   const network = form.network || 'raw';
-  const security = form.security === 'reality' && protocol !== 'vless' ? 'none' : form.security || 'none';
+  const security = form.security || 'none';
   const stream = { network, security };
-  if (['ws', 'xhttp', 'httpupgrade'].includes(network)) stream[network + 'Settings'] = { path: form.path || '/' };
+  if (['ws', 'websocket', 'xhttp', 'httpupgrade'].includes(network)) {
+    stream[(network === 'websocket' ? 'ws' : network) + 'Settings'] = { path: form.path || '/' };
+  }
   if (network === 'grpc') stream.grpcSettings = { serviceName: form.path };
   if (security === 'tls') stream.tlsSettings = { certificates: [{ certificateFile: form.cert, keyFile: form.key }] };
   if (security === 'reality') stream.realitySettings = { target: form.dest,
@@ -127,6 +136,13 @@ function appendNode(text, path, values, value) {
   return values === undefined ? changeNode(text, path, [value]) : changeNode(text, [...path, -1], value);
 }
 
+const rawNode = (text, path) => findNodeAtLocation(parseTree(text, [], { allowTrailingComma: true }), path);
+function replaceRawNode(text, path, raw) {
+  const node = rawNode(text, path);
+  if (!node) throw new Error('Объект не найден в черновике.');
+  return text.slice(0, node.offset) + raw.trim() + text.slice(node.offset + node.length);
+}
+
 function requireTag(tag, existing) {
   const value = tag.trim();
   if (!/^[\w.-]{1,48}$/.test(value) || existing.some(item => item?.tag === value)) {
@@ -162,7 +178,7 @@ function outboundFromLink(input, tag) {
   return { tag, protocol: 'vless', settings: { vnext: [{ address: endpoint.hostname.replace(/^\[|\]$/g, ''), port, users: [user] }] }, streamSettings };
 }
 
-export function XrayForms({ text, update, disabled, report, owned = {} }) {
+export function XrayForms({ text, update, disabled, report, owned = {}, dark, geo }) {
   const [dialog, setDialog] = useState(null);
   const [error, setError] = useState('');
   const [form, setForm] = useState({});
@@ -181,9 +197,13 @@ export function XrayForms({ text, update, disabled, report, owned = {} }) {
     setDialog({ kind, ...fields });
   };
   const set = name => event => setForm(previous => ({ ...previous, [name]: event.target.value }));
+  const write = name => value => setForm(previous => ({ ...previous, [name]: value }));
   const deleteNode = (path, label) => open('remove', { path, label });
-  const editNode = (path, label, original) => open('edit', { path, label, original },
-    { object: JSON.stringify(original, null, 2), changes: {} });
+  const editNode = (path, label, original) => {
+    const node = rawNode(text, path);
+    const raw = node ? text.slice(node.offset, node.offset + node.length) : JSON.stringify(original ?? {}, null, 2);
+    open('edit', { path, label, original, raw }, { object: raw, changes: {} });
+  };
   const editButton = (path, label, object) => <button type="button" className="icon-button" disabled={disabled}
     title="Редактировать" aria-label={'Редактировать ' + label} onClick={() => editNode(path, label, object)}><Pencil size={15} /></button>;
   const clickAdd = (kind, defaults) => <button disabled={disabled} onClick={() => open(kind, {}, defaults)}><Plus size={16} />Добавить</button>;
@@ -201,13 +221,13 @@ export function XrayForms({ text, update, disabled, report, owned = {} }) {
           let object = form.object;
           editedObject(object);
           const changes = Object.entries(form.changes).filter(([key, value]) => String(displayValue(fieldValue(dialog.original, key))) !== value);
-          if (form.object !== JSON.stringify(dialog.original, null, 2)) {
-            object = JSON.stringify(editedObject(object));
-            for (const [key, value] of changes) object = changeNode(object, fieldPath(key), fieldEdit(key, value));
-            next = changeNode(text, dialog.path, editedObject(object));
+          if (form.object !== dialog.raw) {
+            for (const [key, value] of changes) object = changeNode(object, fieldPath(key), fieldEdit(key, value, dialog.path[0]));
+            next = dialog.original ? replaceRawNode(text, dialog.path, object) :
+              replaceRawNode(changeNode(text, dialog.path, {}), dialog.path, object);
           } else {
             next = text;
-            for (const [key, value] of changes) next = changeNode(next, [...dialog.path, ...fieldPath(key)], fieldEdit(key, value));
+            for (const [key, value] of changes) next = changeNode(next, [...dialog.path, ...fieldPath(key)], fieldEdit(key, value, dialog.path[0]));
           }
           const edited = dialog.path.reduce((parent, key) => parent?.[key], inspectConfig('json5', next));
           if (edited?.outboundTag && edited?.balancerTag) throw new Error('Выберите исходящее подключение или балансировщик.');
@@ -215,7 +235,8 @@ export function XrayForms({ text, update, disabled, report, owned = {} }) {
         if (dialog.kind === 'custom') {
           const value = editedObject(form.object);
           if (typeof value.protocol !== 'string' || !value.protocol.trim()) throw new Error('Укажите протокол в поле protocol.');
-          next = appendNode(text, [dialog.section], data[dialog.section], value);
+          next = replaceRawNode(appendNode(text, [dialog.section], data[dialog.section], {}),
+            [dialog.section, list(data[dialog.section]).length], form.object);
         }
         if (dialog.kind === 'inbound') {
           const tag = requireTag(form.tag, inbounds);
@@ -237,10 +258,14 @@ export function XrayForms({ text, update, disabled, report, owned = {} }) {
           next = appendNode(text, ['outbounds'], data.outbounds, outbound);
         }
         if (dialog.kind === 'rule') {
-          const values = form.value.split(/[\s,]+/).filter(Boolean);
+          const values = (form.value || '').split(/\r?\n/).flatMap(line => {
+            const value = line.trim();
+            return value.startsWith('regexp:') || form.condition === 'inboundTag' ? [value] : value.split(/[\s,]+/);
+          }).filter(Boolean);
           if (!values.length) throw new Error('Введите хотя бы одно условие.');
+          if (!form.target.trim()) throw new Error('Введите тег назначения.');
           next = appendNode(text, ['routing', 'rules'], data.routing?.rules,
-            { type: 'field', [form.condition]: values, outboundTag: form.target });
+            { type: form.type || 'field', [form.condition]: values, [form.targetKind || 'outboundTag']: form.target });
         }
         if (dialog.kind === 'client') {
           const inbound = inbounds[dialog.index];
@@ -256,6 +281,20 @@ export function XrayForms({ text, update, disabled, report, owned = {} }) {
       }
       setDialog(null);
     } catch (error) { setError(error.message); }
+  }
+  const objectEditor = path => <Suspense fallback={<p className="muted">Загрузка редактора…</p>}>
+    <Editor compact format="json5" value={form.object} onChange={write('object')} dark={dark} report={report}
+      xray={{ rootPath: path, config: data, geo }} readOnly={disabled} />
+  </Suspense>;
+  let formData = data;
+  if (dialog?.kind === 'edit' && dialog.path.length === 2 && ['inbounds', 'outbounds'].includes(dialog.path[0])) {
+    const [section, index] = dialog.path;
+    formData = { ...data, [section]: data[section].map((item, i) => i !== index ? item : {
+      ...item, protocol: form.changes.protocol ?? item.protocol,
+      streamSettings: { ...item.streamSettings,
+        method: form.changes['streamSettings.method'] ?? item.streamSettings?.method,
+        network: form.changes['streamSettings.network'] ?? item.streamSettings?.network }
+    }) };
   }
   return <div className="forms">
     <section className="data-card">
@@ -293,7 +332,12 @@ export function XrayForms({ text, update, disabled, report, owned = {} }) {
       {!outbounds.length && <p className="muted">Исходящие подключения отсутствуют.</p>}
     </section>
     <section className="data-card">
-      <div className="section-toolbar"><h3><Route size={17} />Маршрутизация</h3><button disabled={disabled || !outbounds.some(outbound => outbound.tag)} onClick={() => open('rule', {}, { condition: 'domain', target: outbounds.find(outbound => outbound.tag).tag })}><Plus size={16} />Добавить</button></div>
+      <div className="section-toolbar"><h3><Route size={17} />Маршрутизация</h3><div className="inline">
+        <button disabled={disabled} onClick={() => editNode(['routing'], 'маршрутизация', data.routing)}>Стратегия доменов</button>
+        <button disabled={disabled} onClick={() => open('rule', {}, {
+          condition: 'domain', target: outbounds.find(outbound => outbound.tag)?.tag || '', targetKind: 'outboundTag', type: 'field'
+        })}><Plus size={16} />Добавить</button>
+      </div></div>
       {rules.map((rule, index) => <div className="data-row" key={index}><span><strong>{index + 1}. {rule.outboundTag || rule.balancerTag || 'Правило'}</strong>
         <small>{[...list(rule.domain), ...list(rule.ip), ...list(rule.inboundTag)].join(', ').slice(0, 100)}</small></span>
         {editButton(['routing', 'rules', index], 'правило ' + (index + 1), rule)}
@@ -304,7 +348,8 @@ export function XrayForms({ text, update, disabled, report, owned = {} }) {
       <form className="profile-form" onSubmit={submit}>
         {['inbound', 'outbound'].includes(dialog.kind) && <>
           <label>Тег<input value={form.tag || ''} onChange={set('tag')} required /></label>
-          <label>Протокол<select value={form.protocol} onChange={set('protocol')}>{(dialog.kind === 'inbound' ? inboundProtocols : outgoing).map(value => <option key={value}>{value}</option>)}</select></label>
+          <XrayInput label="Протокол" path={[dialog.kind + 's', 0, 'protocol']} data={data} value={form.protocol}
+            onChange={write('protocol')} required />
         </>}
         {dialog.kind === 'inbound' && <>
           <div className="form-grid"><label>Адрес<input value={form.listen} onChange={set('listen')} required /></label>
@@ -312,10 +357,12 @@ export function XrayForms({ text, update, disabled, report, owned = {} }) {
           {form.protocol === 'shadowsocks' && <label>Пароль<input type="password" required value={form.password || ''} onChange={set('password')} /></label>}
           {incoming.includes(form.protocol) && <>
             <div className="form-grid">
-              <label>Транспорт<select value={form.network} onChange={set('network')}>{['raw', 'ws', 'xhttp', 'grpc', 'httpupgrade'].map(type => <option key={type}>{type}</option>)}</select></label>
-              <label>Защита<select value={form.security} onChange={set('security')}>{(form.protocol === 'vless' ? ['none', 'tls', 'reality'] : ['none', 'tls']).map(type => <option key={type}>{type}</option>)}</select></label>
+              <XrayInput label="Транспорт" path={['inbounds', 0, 'streamSettings', 'network']} data={data}
+                value={form.network} onChange={write('network')} />
+              <XrayInput label="Защита" path={['inbounds', 0, 'streamSettings', 'security']}
+                data={{ inbounds: [{ streamSettings: { network: form.network } }] }} value={form.security} onChange={write('security')} />
             </div>
-            {form.network !== 'raw' && <label>{form.network === 'grpc' ? 'Имя службы gRPC' : 'Путь'}<input value={form.path || ''} onChange={set('path')} required={form.network === 'grpc'} /></label>}
+            {['ws', 'websocket', 'xhttp', 'grpc', 'httpupgrade'].includes(form.network) && <label>{form.network === 'grpc' ? 'Имя службы gRPC' : 'Путь'}<input value={form.path || ''} onChange={set('path')} required={form.network === 'grpc'} /></label>}
             {form.security === 'tls' && <>
               <label>Путь к сертификату на сервере<input value={form.cert || ''} required onChange={set('cert')} /></label>
               <label>Путь к ключу сертификата на сервере<input value={form.key || ''} required onChange={set('key')} /></label>
@@ -329,34 +376,38 @@ export function XrayForms({ text, update, disabled, report, owned = {} }) {
         </>}
         {dialog.kind === 'edit' && <>
           <div className="form-grid">{Object.entries({
-            ...editFields[dialog.path.includes('clients') ? 'clients' : dialog.path[0]],
+            ...editFields[dialog.path.includes('clients') ? 'clients' :
+              dialog.path.length === 1 && dialog.path[0] === 'routing' ? 'routingConfig' : dialog.path[0]],
             ...(!dialog.path.includes('clients') && dialog.path[0] === 'outbounds' && dialog.original.settings?.servers?.length === 1 ?
               { 'settings.servers.0.address': 'Адрес прокси', 'settings.servers.0.port': 'Порт прокси' } : {}),
             ...(!dialog.path.includes('clients') && dialog.path[0] === 'outbounds' && dialog.original.settings?.vnext?.length === 1 ?
               { 'settings.vnext.0.address': 'Адрес сервера', 'settings.vnext.0.port': 'Порт сервера' } : {})
           }).map(([key, label]) => {
             if (['id', 'password', 'flow'].includes(key) && !(key in dialog.original)) return null;
-            const value = form.changes[key] ?? displayValue(fieldValue(dialog.original, key));
-            const onChange = event => {
-              const next = event.target.value;
-              setForm(previous => ({ ...previous, changes: { ...previous.changes, [key]: next } }));
-            };
-            return <label key={key}>{label}{rowLists.has(key) ? <textarea value={value} onChange={onChange} /> :
-              <input type={key === 'password' ? 'password' : 'text'} value={value} onChange={onChange} />}</label>;
+            const value = String(form.changes[key] ?? displayValue(fieldValue(dialog.original, key)));
+            return <XrayInput key={key} label={label} path={[...dialog.path, ...fieldPath(key)]} data={formData} geo={geo}
+              value={value} multiline={rowLists.has(key) || dialog.path[0] === 'routing' && key === 'protocol'} password={key === 'password'}
+              onChange={next => setForm(previous => ({ ...previous, changes: { ...previous.changes, [key]: next } }))} />;
           })}</div>
-          <details><summary>Расширенные параметры JSON</summary><label>Объект конфигурации
-            <textarea className="object-editor" spellCheck={false} value={form.object} onChange={set('object')} /></label></details>
+          <details><summary>Расширенные параметры JSON</summary>{objectEditor(dialog.path)}</details>
         </>}
-        {dialog.kind === 'custom' && <label>Объект конфигурации<textarea className="object-editor" spellCheck={false}
-          value={form.object} onChange={set('object')} required /></label>}
+        {dialog.kind === 'custom' && objectEditor([dialog.section, list(data[dialog.section]).length])}
         {dialog.kind === 'outbound' && ['socks', 'http'].includes(form.protocol) && <>
           <label>Адрес<input value={form.host || ''} onChange={set('host')} required /></label><label>Порт<input type="number" min="1" max="65535" value={form.port} onChange={set('port')} required /></label>
         </>}
         {dialog.kind === 'outbound' && form.protocol === 'vless' && <label>Ссылка VLESS<input value={form.link || ''} onChange={set('link')} required placeholder="vless://" /></label>}
         {dialog.kind === 'rule' && <>
-          <label>Назначение<select value={form.target} onChange={set('target')}>{outbounds.filter(outbound => outbound.tag).map(outbound => <option key={outbound.tag}>{outbound.tag}</option>)}</select></label>
+          <XrayInput label="Тип правила" path={['routing', 'rules', 0, 'type']} data={data} value={form.type} onChange={write('type')} />
+          <label>Вид назначения<select value={form.targetKind} onChange={event => {
+            const targetKind = event.target.value;
+            const target = xrayValues(['routing', 'rules', 0, targetKind], data)[0] || '';
+            setForm(previous => ({ ...previous, targetKind, target }));
+          }}><option value="outboundTag">Исходящее подключение</option><option value="balancerTag">Балансировщик</option></select></label>
+          <XrayInput label="Тег назначения" path={['routing', 'rules', 0, form.targetKind]} data={data}
+            value={form.target} onChange={write('target')} required />
           <label>Условие<select value={form.condition} onChange={set('condition')}><option value="domain">Домены</option><option value="ip">IP и сети</option><option value="inboundTag">Входящие подключения</option></select></label>
-          <label>Значения<textarea required value={form.value || ''} onChange={set('value')} placeholder="Через пробел, запятую или с новой строки" /></label>
+          <XrayInput label="Значения" path={['routing', 'rules', 0, form.condition]} data={data} geo={geo}
+            value={form.value || ''} onChange={write('value')} multiline required placeholder="По одному значению на строку" />
         </>}
         {dialog.kind === 'client' && <label>Идентификатор пользователя<input required value={form.email || ''} onChange={set('email')} placeholder="Например, phone@example.com" /></label>}
         {dialog.kind === 'link' && <>

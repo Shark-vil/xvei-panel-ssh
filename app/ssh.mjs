@@ -47,7 +47,7 @@ export async function connect(profile, credentials, trusted, onEnd) {
 
 const maxOutput = 3 * 1024 * 1024;
 
-export function execute(session, script, args = [], { sudo = false, input, timeout = 25000 } = {}) {
+export function execute(session, script, args = [], { sudo = false, input, timeout = 25000, binaryLimit = 0 } = {}) {
   const prompt = '__sudo_' + randomBytes(12).toString('hex') + '__';
   const readyMarker = '__input_' + randomBytes(12).toString('hex') + '__';
   const command = ['sh', '-c', input === undefined
@@ -81,7 +81,7 @@ export function execute(session, script, args = [], { sudo = false, input, timeo
       let sentInput = false;
       const count = bytes => {
         length += bytes.length;
-        if (length <= maxOutput) return true;
+        if (length <= (binaryLimit || maxOutput)) return true;
         finish(new Error('Ответ сервера превысил допустимый размер.'));
         channel.close();
         return false;
@@ -112,7 +112,8 @@ export function execute(session, script, args = [], { sudo = false, input, timeo
       });
       channel.once('error', finish);
       channel.once('close', (code, signal) => {
-        const output = { code, signal, stdout: Buffer.concat(stdout).toString('utf8'),
+        const bytes = Buffer.concat(stdout);
+        const output = { code, signal, stdout: binaryLimit ? bytes : bytes.toString('utf8'),
           stderr: stderr.replaceAll(prompt, '').replaceAll(readyMarker + '\n', '').trim() };
         finish(null, output);
       });
