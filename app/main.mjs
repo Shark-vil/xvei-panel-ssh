@@ -7,6 +7,7 @@ import { deleteProfile, findProfile, openVault, pinFingerprint, saveProfile, vau
 import { applyConfig, backupConfig, backupList, discover, remoteConfig, serviceAction, serviceLogs, xdnsLookup } from './services.mjs';
 import { checkLatest, updatePage } from './updates.mjs';
 import { runXvei, xveiCapabilities } from './xvei.mjs';
+import { firewall } from './ufw.mjs';
 import { geoAssets } from './geo-assets.mjs';
 import { regexpErrors } from './xray-regexp.mjs';
 
@@ -132,6 +133,7 @@ handle('app:update', () => {
 });
 handle('app:release', version => shell.openExternal(updatePage(version)));
 handle('xvei:capabilities', id => xveiCapabilities(requireSession(id)));
+handle('firewall:request', (id, action, request) => firewall(requireSession(id), action, request));
 handle('xvei:action', (id, action, form) => {
   const session = requireSession(id);
   const next = session.operations.catch(() => {}).then(() => {

@@ -17,6 +17,7 @@ contextBridge.exposeInMainWorld('panel', {
   inventory: invoke('session:inventory'), onSession: listen('session:event'),
   version: invoke('app:version'), update: invoke('app:update'), release: invoke('app:release'),
   xveiCapabilities: invoke('xvei:capabilities'), xveiAction: invoke('xvei:action'),
+  firewall: invoke('firewall:request'),
   config: invoke('service:config'), apply: invoke('service:apply'), action: invoke('service:action'),
   geoAssets: invoke('service:geo-assets'), regexpErrors: invoke('config:regexps'),
   logs: invoke('service:logs'), backups: invoke('service:backups'), backup: invoke('service:backup'),

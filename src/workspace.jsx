@@ -6,6 +6,7 @@ import { inspectConfig } from '../app/config.mjs';
 import { Modal } from './dialogs.jsx';
 import { XrayForms } from './xray-forms.jsx';
 import { XveiManagement } from './xvei-management.jsx';
+import { Firewall } from './firewall.jsx';
 
 const api = window.panel;
 const Editor = lazy(() => import('./editor.jsx').then(module => ({ default: module.Editor })));
@@ -49,7 +50,7 @@ export function Workspace({ profile, dark, report, visible, connected, markDirty
       setXveiError(xvei.error);
       setScanned(true);
       setRevision(current => current + 1);
-      setScreen(current => ['ssh', 'xvei'].includes(current) || found.some(service => service.id === current) ? current : 'overview');
+      setScreen(current => ['ssh', 'xvei', 'ufw'].includes(current) || found.some(service => service.id === current) ? current : 'overview');
     } catch (error) { setError(error.message); }
     finally { scanning.current = false; setLoading(false); }
   }
@@ -70,6 +71,7 @@ export function Workspace({ profile, dark, report, visible, connected, markDirty
       {services.map(service => { const Icon = icons[service.kind]; return <button key={service.id} className={screen === service.id ? 'active' : ''}
         title={service.label} disabled={xveiBusy} onClick={() => open(service)}><Icon size={16} />{service.name}{services.filter(item => item.kind === service.kind).length > 1 && <small>{service.label}</small>}</button>; })}
       {(capabilities || xveiError) && <button className={screen === 'xvei' ? 'active' : ''} onClick={() => setScreen('xvei')}><Cable size={17} />XVEI</button>}
+      <button className={screen === 'ufw' ? 'active' : ''} onClick={() => setScreen('ufw')}><Lock size={16} />UFW</button>
       <button disabled={xveiBusy} className={screen === 'ssh' ? 'active terminal-tab' : 'terminal-tab'} onClick={() => { setWithTerminal(true); setScreen('ssh'); }}><SquareTerminal size={17} />SSH</button>
     </nav>
     {error && <p role="alert" className="banner error">{error}</p>}
@@ -98,6 +100,7 @@ export function Workspace({ profile, dark, report, visible, connected, markDirty
       services={services}
       hasDraft={() => Boolean(drafts.current.size)} onBusy={setXveiBusy}
       onMutation={refresh} report={report} />}
+    {screen === 'ufw' && connected && <Firewall id={profile.id} />}
     {withTerminal && connected && <div hidden={screen !== 'ssh'}><Suspense fallback={<p className="muted">Загрузка терминала…</p>}>
       <Terminal id={profile.id} visible={visible && screen === 'ssh'} report={report} />
     </Suspense></div>}
