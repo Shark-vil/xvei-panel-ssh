@@ -1,0 +1,168 @@
+import { createHash } from 'node:crypto';
+import { readFile } from 'node:fs/promises';
+import { checked, execute } from './ssh.mjs';
+import { inspectConfig } from './config.mjs';
+
+const applyScript = (await readFile(new URL('./apply.sh', import.meta.url), 'utf8')).replaceAll('\r\n', '\n');
+const maxConfigSize = 1024 * 1024;
+const serviceNames = {
+  xray: 'Xray', xdns: 'XDNS', hysteria: 'Hysteria 2', naive: 'NaïveProxy', turnable: 'Turnable'
+};
+const candidates = {
+  xray: ['xray.service'],
+  xdns: ['xdns.service', 'xray-xdns.service'],
+  hysteria: ['hysteria-server.service', 'hysteria.service', 'hysteria2.service'],
+  naive: ['naiveproxy.service', 'naive.service', 'caddy-naive.service', 'xvei-naive.service', 'caddy.service'],
+  turnable: ['turnable.service']
+};
+
+const serviceProperties = 'Id,LoadState,ActiveState,SubState,ExecStart,User,Group,WorkingDirectory,FragmentPath,DynamicUser';
+const fingerprint = text => createHash('sha256').update(text).digest('hex');
+const isPath = value => typeof value === 'string' && /^\/[a-z0-9._+/@:-]+$/i.test(value) &&
+  !value.split('/').some(part => part === '.' || part === '..');
+const commandDetails = value => {
+  const commands = [...value.matchAll(/\bpath=([^ ;}]+)\s*;\s*argv\[\]=(.*?)(?:\s+;\s|\s*})/g)];
+  if (commands.length !== 1) return {};
+  const [, bin, args] = commands[0];
+  return { bin, args };
+};
+
+function configPath(args) {
+  const paths = [...args.matchAll(/(?:^|\s)(?:-c|-config|--config)(?:=|\s+)(?:"([^"]+)"|'([^']+)'|([^\s]+))/g)];
+  if (paths.length !== 1 || /(?:^|\s)--?confdir(?:=|\s|$)/.test(args)) return '';
+  const [, doubleQuoted, singleQuoted, plain] = paths[0];
+  const path = doubleQuoted || singleQuoted || plain;
+  return isPath(path) ? path : '';
+}
+
+function unitService(props, kind, external) {
+  const { bin, args } = commandDetails(props.ExecStart || '');
+  const target = props.Id;
+  const file = args ? configPath(args) : '';
+  const workingDir = props.WorkingDirectory || '/';
+  const format = file.endsWith('.yaml') || file.endsWith('.yml') ? 'yaml'
+    : kind === 'naive' && !file.endsWith('.json') ? 'caddyfile' : kind === 'xray' || kind === 'xdns' ? 'json5' : 'json';
+  const caddyAdapter = /(?:^|\s)--adapter(?:=|\s+)(\S+)/.exec(args || '')?.[1];
+  let reason = '';
+  if (external && kind !== 'xray') reason = 'Конфигурацию или службу обновляет внешний инструмент.';
+  if (external && kind === 'xray' && target === 'xray.service') reason = 'Обнаружена внешняя панель, которая обновляет Xray.';
+  if (!file || !isPath(bin) || !isPath(workingDir === '/' ? '/root' : workingDir) || props.DynamicUser === 'yes' ||
+      (kind === 'naive' && (caddyAdapter ? caddyAdapter !== 'caddyfile' : format === 'caddyfile'))) {
+    reason ||= 'Для управления конфигом нужен один абсолютный путь в ExecStart и поддерживаемый способ запуска.';
+  }
+  return { id: 'unit:' + target, kind, name: serviceNames[kind], target, file, bin, workingDir, user: props.User || 'root',
+    group: props.Group || '', runtime: 'systemd', format, state: props.ActiveState, detail: props.SubState,
+    readOnly: Boolean(reason), external, reason };
+}
+
+function dockerService(metadata) {
+  if (!metadata?.Id || !/^[a-f0-9]{64}$/.test(metadata.Id)) return;
+  const file = configPath(metadata.Path + ' ' + metadata.Args.join(' '));
+  const bind = metadata.Mounts.find(mount => mount.Type === 'bind' && mount.Destination === file);
+  const external = metadata.External === 'xdns' || bind?.Source.startsWith('/var/lib/xvei/');
+  const simple = Boolean(bind && isPath(bind.Source) && isPath(metadata.Path) && metadata.Mounts.length === 1 &&
+    /^sha256:[a-f0-9]{64}$/.test(metadata.Image));
+  const reason = external ? 'Контейнер и конфигурацию обновляет внешний инструмент.'
+    : !simple ? 'Для записи нужен отдельный примонтированный файл, доступный на хосте.' : '';
+  return { id: 'docker:' + metadata.Id, kind: 'xdns', name: serviceNames.xdns, target: metadata.Id,
+    container: metadata.Name.replace(/^\//, ''), file: bind && isPath(bind.Source) ? bind.Source : '',
+    containerFile: file, bin: metadata.Path, image: metadata.Image, user: metadata.User,
+    runtime: 'docker', format: 'json5', state: metadata.State.Running ? 'active' : metadata.State.Status,
+    detail: metadata.State.Health?.Status || metadata.State.Status,
+    readOnly: Boolean(reason), external, reason };
+}
+
+const unescapeSystemd = value => value.replace(/\\x([a-f0-9]{2})/gi, (_, hex) => String.fromCharCode(parseInt(hex, 16)));
+
+export async function discover(session) {
+  const text = await checked(session, 'props=$1; shift; LC_ALL=C systemctl show -p "$props" -- "$@" 2>/dev/null || true',
+    [serviceProperties, ...Object.values(candidates).flat(), 'x-ui.service', '3x-ui.service']);
+  const units = text.trim().split(/\r?\n\r?\n/).map(block => Object.fromEntries(block.split(/\r?\n/)
+    .filter(line => line.includes('=')).map(line => [line.slice(0, line.indexOf('=')), unescapeSystemd(line.slice(line.indexOf('=') + 1))])))
+    .filter(unit => unit.LoadState === 'loaded');
+  const externalXray = units.some(unit => ['x-ui.service', '3x-ui.service'].includes(unit.Id));
+  const xveiState = await execute(session, 'test -f /usr/local/etc/xray/xvei-state.json', [], { sudo: true });
+  const result = [];
+  for (const [kind, names] of Object.entries(candidates)) {
+    for (const unit of units.filter(unit => names.includes(unit.Id))) {
+      if (unit.Id === 'caddy.service' && !/naive|forwardproxy/i.test(unit.ExecStart || '')) {
+        const path = configPath(commandDetails(unit.ExecStart || '').args || '');
+        if (!path) continue;
+        const config = await execute(session, 'head -c 262144 -- "$1"', [path], { sudo: true });
+        if (config.code !== 0 || !/\bforward_proxy\b|\bforwardproxy\b/i.test(config.stdout)) continue;
+      }
+      result.push(unitService(unit, kind, (kind === 'xray' && externalXray) || unit.Id.startsWith('xvei-') ||
+        (xveiState.code === 0 && kind !== 'xray' && kind !== 'xdns')));
+    }
+  }
+  const dockerFormat = '{"Id":{{json .Id}},"Name":{{json .Name}},"Path":{{json .Path}},"Args":{{json .Args}},"Image":{{json .Image}},"User":{{json .Config.User}},"State":{{json .State}},"Mounts":{{json .Mounts}},"External":{{json (index .Config.Labels "org.xvei.service")}}}';
+  const docker = await execute(session, 'command -v docker >/dev/null && docker inspect --type container --format "$1" xdns xray-xdns xvei-xdns',
+    [dockerFormat], { sudo: true });
+  for (const line of docker.stdout.trim().split(/\r?\n/).filter(Boolean)) {
+    const service = dockerService(JSON.parse(line));
+    if (service) result.push(service);
+  }
+  return [...new Map(result.map(service => [service.id, service])).values()];
+}
+
+export async function remoteConfig(session, service, backup) {
+  if (!service.file) throw new Error('Путь конфигурации не найден.');
+  const args = ['read', ...transactionArgs(service), backup || ''];
+  const text = await checked(session, applyScript, args, { sudo: true });
+  if (Buffer.byteLength(text) > maxConfigSize || text.includes('\0')) throw new Error('Поддерживаются текстовые файлы до 1 МБ.');
+  return { text, hash: fingerprint(text) };
+}
+
+function transactionArgs(service) {
+  return [service.runtime, service.target, service.file ?? '', service.kind, service.format,
+    service.bin ?? '', service.workingDir ?? '/', service.user || 'root', service.group ?? '',
+    service.image ?? '', service.containerFile ?? ''];
+}
+
+export async function backupList(session, service) {
+  if (!service.file) return [];
+  const text = await checked(session, applyScript, ['list', ...transactionArgs(service)], { sudo: true });
+  return text.trim().split(/\r?\n/).filter(isBackup);
+}
+
+function isBackup(value) { return /^[0-9]{8}T[0-9]{6}Z-[a-zA-Z0-9]{8}$/.test(value); }
+export function backupConfig(session, service, id) {
+  if (!isBackup(id)) throw new Error('Резервная копия не найдена.');
+  return remoteConfig(session, service, id);
+}
+
+function assertWritable(service) {
+  if (service.readOnly) throw new Error(service.reason);
+}
+
+export async function applyConfig(session, service, text, baseHash, validateOnly) {
+  assertWritable(service);
+  if (typeof text !== 'string' || Buffer.byteLength(text) > maxConfigSize || text.includes('\0') ||
+    !/^[a-f0-9]{64}$/.test(baseHash)) throw new Error('Проверьте размер конфигурации и обновите её с сервера.');
+  inspectConfig(service.format, text);
+  const message = await checked(session, applyScript,
+    [validateOnly ? 'validate' : 'apply', ...transactionArgs(service), baseHash],
+    { input: text, sudo: true, timeout: 95000 });
+  return { hash: fingerprint(text), message: message.trim() };
+}
+
+export async function serviceAction(session, service, action) {
+  if (service.external) assertWritable(service);
+  if (!['start', 'stop', 'restart'].includes(action)) throw new Error('Действие не поддерживается.');
+  const command = service.runtime === 'systemd' ? 'systemctl' : 'docker';
+  await checked(session, '"$1" "$2" -- "$3"', [command, action, service.target], { sudo: true, timeout: 90000 });
+}
+
+export async function serviceLogs(session, service) {
+  const command = service.runtime === 'systemd'
+    ? 'journalctl -u "$1" -n 150 --no-pager -o short-iso'
+    : 'docker logs --tail 150 --timestamps "$1" 2>&1';
+  return checked(session, command, [service.target], { sudo: true });
+}
+
+export async function xdnsLookup(session, domain) {
+  if (typeof domain !== 'string' || domain.length > 253 ||
+      !/^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.?$/i.test(domain))
+    throw new Error('Введите домен XDNS.');
+  return checked(session, 'command -v dig >/dev/null || { echo "Для диагностики DNS нужен dig." >&2; exit 1; }; dig +time=3 +tries=1 "$1" NS +noall +comments +answer +authority', [domain]);
+}

@@ -1,0 +1,254 @@
+import React, { lazy, Suspense, useEffect, useMemo, useRef, useState } from 'react';
+import { Activity, ArrowRight, BookOpen, Cable, Check, ChevronRight, CircleEllipsis, Clock3, FileCode2,
+  GitCompareArrows, LoaderCircle, Lock, Network, Play, RefreshCw, RotateCcw, Save, Server, Square, SquareTerminal, Waves } from 'lucide-react';
+import { diffLines } from 'diff';
+import { inspectConfig } from '../app/config.mjs';
+import { Modal } from './dialogs.jsx';
+import { XrayForms } from './xray-forms.jsx';
+
+const api = window.panel;
+const Editor = lazy(() => import('./editor.jsx').then(module => ({ default: module.Editor })));
+const Terminal = lazy(() => import('./terminal.jsx').then(module => ({ default: module.Terminal })));
+const icons = { xray: Network, xdns: Cable, hysteria: Waves, naive: Network, turnable: CircleEllipsis };
+const statuses = { active: 'Работает', inactive: 'Остановлена', failed: 'Ошибка', activating: 'Запуск', deactivating: 'Остановка',
+  running: 'Работает', exited: 'Остановлена', created: 'Создана', restarting: 'Перезапуск', dead: 'Ошибка', paused: 'Приостановлена' };
+const statusLabel = service => statuses[service.state] || service.state || 'Неизвестно';
+
+export function Workspace({ profile, dark, report, visible, connected, markDirty }) {
+  const [services, setServices] = useState([]);
+  const [loading, setLoading] = useState(true);
+  const [screen, setScreen] = useState('overview');
+  const [visited, setVisited] = useState([]);
+  const [scanned, setScanned] = useState(false);
+  const [error, setError] = useState('');
+  const [withTerminal, setWithTerminal] = useState(false);
+  const scanning = useRef(false);
+
+  async function refresh() {
+    if (scanning.current) return;
+    scanning.current = true;
+    setLoading(true);
+    setError('');
+    try {
+      const found = await api.inventory(profile.id);
+      setServices(found);
+      setScanned(true);
+      if (!found.some(service => service.id === screen) && screen !== 'ssh') setScreen('overview');
+    } catch (error) { setError(error.message); }
+    finally { scanning.current = false; setLoading(false); }
+  }
+  useEffect(() => { if (connected) void refresh(); }, [profile.id, connected]);
+
+  function open(service) {
+    setVisited(previous => previous.includes(service.id) ? previous : [...previous, service.id]);
+    setScreen(service.id);
+  }
+
+  return <div className="workspace">
+    <div className="workspace-heading">
+      <div className="workspace-identity"><div className="workspace-icon"><Server size={25} /></div><div><h1>{profile.label}</h1><p>{profile.username}@{profile.host}:{profile.port} <span>·</span> SSH</p></div></div>
+      <button onClick={() => void refresh()} disabled={loading} title="Обновить список служб"><RefreshCw size={17} className={loading ? 'spin' : ''} /><span>Обновить</span></button>
+    </div>
+    <nav className="workspace-nav" aria-label="Управление сервером">
+      <button className={screen === 'overview' ? 'active' : ''} onClick={() => setScreen('overview')}><Activity size={17} />Обзор</button>
+      {services.map(service => { const Icon = icons[service.kind]; return <button key={service.id} className={screen === service.id ? 'active' : ''}
+        title={service.label} onClick={() => open(service)}><Icon size={16} />{service.name}{services.filter(item => item.kind === service.kind).length > 1 && <small>{service.label}</small>}</button>; })}
+      <button className={screen === 'ssh' ? 'active terminal-tab' : 'terminal-tab'} onClick={() => { setWithTerminal(true); setScreen('ssh'); }}><SquareTerminal size={17} />SSH</button>
+    </nav>
+    {error && <p role="alert" className="banner error">{error}</p>}
+    <div hidden={screen !== 'overview'}>
+      <div className="section-title"><h2>Службы</h2><span className="count">{services.length}</span></div>
+      {services.length ? <div className="service-grid">
+        {services.map(service => {
+          const Icon = icons[service.kind];
+          return <button className="service-card" key={service.id} onClick={() => open(service)}>
+            <div className="service-card-top"><span className="service-symbol"><Icon size={22} /></span><span className={'pill ' + service.state}><i className={'status-dot ' + (service.state === 'active' ? 'ready' : service.state)} />{statusLabel(service)}</span></div>
+            <strong>{service.name}</strong><small>{service.label}</small>
+            <span className="card-bottom"><span>{service.runtime === 'systemd' ? 'systemd' : 'Docker'}{service.readOnly && <Lock size={13} />}</span><ArrowRight size={17} /></span>
+          </button>;
+        })}
+      </div> : <div className="blank compact"><Server size={29} /><h2>{loading ? 'Поиск служб…' : 'Поддерживаемые службы не найдены'}</h2><p>{scanned ? 'Проверьте установку служб и права root или sudo. Можно открыть SSH-терминал.' : 'Панель проверяет службы на сервере.'}</p>
+        {!loading && <button onClick={() => { setWithTerminal(true); setScreen('ssh'); }}><SquareTerminal size={16} />SSH</button>}</div>}
+    </div>
+    {services.filter(service => visited.includes(service.id)).map(service =>
+      <div key={service.id} hidden={screen !== service.id}>
+        <Service profileId={profile.id} service={service} dark={dark} report={report} refresh={refresh} markDirty={markDirty} />
+      </div>)}
+    {withTerminal && connected && <div hidden={screen !== 'ssh'}><Suspense fallback={<p className="muted">Загрузка терминала…</p>}>
+      <Terminal id={profile.id} visible={visible && screen === 'ssh'} report={report} />
+    </Suspense></div>}
+  </div>;
+}
+
+function DiffView({ original, draft }) {
+  const parts = useMemo(() => diffLines(original, draft, { timeout: 500, maxEditLength: 3000 }), [original, draft]);
+  if (!parts) return <p className="banner warning">Изменения слишком объёмные для предпросмотра.</p>;
+  let count = 0;
+  let truncated = false;
+  const rows = [];
+  for (const [index, part] of parts.entries()) {
+    if (!part.added && !part.removed) continue;
+    const lines = part.value.replace(/\n$/, '').split('\n');
+    if (count + lines.length > 2000) truncated = true;
+    const visible = lines.slice(0, Math.max(0, 2000 - count));
+    count += visible.length;
+    rows.push(<div key={index} className={part.added ? 'added' : 'removed'}>
+      {visible.map((line, i) => <div key={i}><b>{part.added ? '+' : '−'}</b>{line}</div>)}
+    </div>);
+    if (count >= 2000) break;
+  }
+  return <><pre className="diff">{rows.length ? rows : 'Изменений нет'}</pre>{truncated && <p>Показаны первые 2000 изменённых строк.</p>}</>;
+}
+
+function Service({ profileId, service, dark, report, refresh, markDirty }) {
+  const [tab, setTab] = useState('editor');
+  const [base, setBase] = useState(null);
+  const [draft, setDraft] = useState('');
+  const [logs, setLogs] = useState('');
+  const [backups, setBackups] = useState([]);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  const [confirm, setConfirm] = useState(null);
+  const [domain, setDomain] = useState('');
+  const [dns, setDns] = useState('');
+  const Icon = icons[service.kind];
+  const dirty = Boolean(base && draft !== base.text);
+  const readOnly = service.readOnly;
+  useEffect(() => {
+    markDirty(profileId, service.id, dirty);
+    return () => markDirty(profileId, service.id, false);
+  }, [dirty, profileId, service.id, markDirty]);
+
+  const run = async action => {
+    setBusy(true);
+    setError('');
+    try { await action(); } catch (error) { setError(error.message); }
+    finally { setBusy(false); }
+  };
+  const load = () => run(async () => {
+    const config = await api.config(profileId, service.id);
+    setBase(config);
+    setDraft(config.text);
+  });
+  const listBackups = () => run(async () => setBackups(await api.backups(profileId, service.id)));
+  const loadLogs = () => run(async () => setLogs(await api.logs(profileId, service.id)));
+  useEffect(() => { if (service.file) void load(); }, [service.id, service.file]);
+
+  function validDraft() {
+    try {
+      inspectConfig(service.format, draft);
+      setError('');
+      return true;
+    } catch (error) {
+      setError(error.message);
+      return false;
+    }
+  }
+
+  const check = () => {
+    if (!validDraft()) return;
+    void run(async () => {
+      const result = await api.apply(profileId, service.id, draft, base.hash, true);
+      setConfirm({ kind: 'result', message: result.message });
+    });
+  };
+
+  function performApply() {
+    setConfirm(null);
+    void run(async () => {
+      const content = draft;
+      const result = await api.apply(profileId, service.id, content, base.hash, false);
+      setBase({ text: content, hash: result.hash });
+      report('Конфигурация применена', 'success');
+      await refresh();
+    });
+  }
+
+  return <section className="service-view">
+    <div className="service-header">
+      <div className="workspace-identity"><span className="service-symbol"><Icon size={19} /></span><div><h2>{service.name}</h2><p>{service.label} <span>·</span> {statusLabel(service)}</p></div></div>
+      <div className="inline service-actions">
+        <button disabled={busy || service.external || service.state === 'active'} onClick={() => setConfirm({ kind: 'action', action: 'start', label: 'Запустить службу' })}><Play size={15} />Запустить</button>
+        <button disabled={busy || service.external || service.state === 'inactive' || service.state === 'exited'} onClick={() => setConfirm({ kind: 'action', action: 'stop', label: 'Остановить службу' })}><Square size={14} />Остановить</button>
+        <button disabled={busy || service.external} onClick={() => setConfirm({ kind: 'action', action: 'restart', label: 'Перезапустить службу' })}><RotateCcw size={15} />Перезапустить</button>
+      </div>
+    </div>
+    {readOnly && <p className="banner warning"><Lock size={16} />{service.reason}</p>}
+    {error && <p className="banner error" role="alert">{error}</p>}
+    <nav className="segments" aria-label={'Разделы ' + service.name}>
+      <button className={tab === 'editor' ? 'active' : ''} onClick={() => setTab('editor')}><FileCode2 size={16} />Конфигурация</button>
+      {service.kind === 'xray' && service.format !== 'yaml' && <button className={tab === 'forms' ? 'active' : ''} onClick={() => setTab('forms')}><Network size={16} />Подключения и правила</button>}
+      <button className={tab === 'log' ? 'active' : ''} disabled={busy} onClick={() => { setTab('log'); void loadLogs(); }}><BookOpen size={16} />Журнал</button>
+      {service.file && <button className={tab === 'backups' ? 'active' : ''} disabled={busy} onClick={() => { setTab('backups'); void listBackups(); }}><Clock3 size={16} />Копии</button>}
+      {service.kind === 'xdns' && <button className={tab === 'dns' ? 'active' : ''} onClick={() => setTab('dns')}><Cable size={16} />DNS</button>}
+    </nav>
+    {['editor', 'forms'].includes(tab) && <div className="section-toolbar config-toolbar">
+      <code className="file-path" title={service.file}>{service.file || 'Путь к конфигу не определён'}</code>
+      <div className="inline">
+        {dirty && <span className="draft-tag">Черновик</span>}
+        {service.file && <button className="icon-button" disabled={busy} title="Перечитать файл" aria-label="Перечитать файл" onClick={() => dirty ? setConfirm({ kind: 'reload' }) : void load()}>
+          {busy ? <LoaderCircle size={16} className="spin" /> : <RefreshCw size={16} />}</button>}
+        <button disabled={busy || !base || readOnly} onClick={check}><Check size={16} />Проверить</button>
+        <button className="primary" disabled={busy || !dirty || readOnly} onClick={() => { if (validDraft()) setConfirm({ kind: 'apply' }); }}><Save size={16} />Применить</button>
+      </div>
+    </div>}
+    {tab === 'editor' && (base
+      ? <Suspense fallback={<p className="muted">Загрузка редактора…</p>}>
+        <Editor value={draft} format={service.format} dark={dark} readOnly={readOnly || busy} onChange={setDraft} report={report} />
+      </Suspense>
+      : <div className="blank compact"><FileCode2 size={28} /><p>{busy ? 'Чтение файла…' : 'Конфигурация недоступна'}</p></div>)}
+    {tab === 'forms' && base && <XrayForms text={draft} update={setDraft} disabled={readOnly || busy} report={report} />}
+    {tab === 'log' && <>
+      <div className="section-toolbar"><h3>Последние записи</h3><button disabled={busy} onClick={() => void loadLogs()}><RefreshCw size={15} />Обновить</button></div>
+      <pre className="output">{logs || (busy ? 'Загрузка…' : 'Журнал пуст')}</pre>
+    </>}
+    {tab === 'backups' && <>
+      <div className="section-toolbar"><h3>Снимки перед применением</h3><button disabled={busy} onClick={() => void listBackups()}><RefreshCw size={15} />Обновить</button></div>
+      {backups.length ? <ul className="backup-list">{backups.map(backup => <li key={backup}>
+        <Clock3 size={16} /><code>{backup}</code>
+        <button disabled={busy || readOnly} onClick={() => {
+          if (dirty) setConfirm({ kind: 'backup', backup });
+          else void openBackup(backup);
+        }}>Открыть в редакторе<ChevronRight size={15} /></button>
+      </li>)}</ul> : <p className="muted">{busy ? 'Загрузка…' : 'Резервных копий пока нет.'}</p>}
+    </>}
+    {tab === 'dns' && <form className="dns-form" onSubmit={event => {
+      event.preventDefault();
+      void run(async () => setDns(await api.dns(profileId, service.id, domain)));
+    }}><label>Домен делегирования<input value={domain} onChange={event => setDomain(event.target.value)} placeholder="t.example.com" required /></label>
+      <button className="primary" disabled={busy}><Activity size={16} />Проверить NS</button>{dns && <pre className="output">{dns}</pre>}</form>}
+    {confirm && <Modal wide={confirm.kind === 'apply' || confirm.kind === 'result'} title={{
+      apply: 'Применить изменения', reload: 'Перечитать конфигурацию', action: confirm.label,
+      result: 'Результат проверки', backup: 'Открыть резервную копию'
+    }[confirm.kind]} onClose={() => setConfirm(null)}>
+      {confirm.kind === 'apply' && <><p className="diff-heading"><GitCompareArrows size={17} /><code>{service.file}</code></p>
+        {['inactive', 'exited', 'failed', 'created'].includes(service.state) && <p className="banner warning">Служба остановлена. Панель сохранит конфигурацию без запуска службы.</p>}
+        <DiffView original={base.text} draft={draft} /></>}
+      {confirm.kind === 'action' && <p>{service.name} · {service.label}</p>}
+      {confirm.kind === 'result' && <pre className="output">{confirm.message}</pre>}
+      {confirm.kind === 'reload' && <p>Перечитать файл с сервера и сбросить изменения в редакторе?</p>}
+      {confirm.kind === 'backup' && <p>Заменить текущий черновик содержимым копии «{confirm.backup}»?</p>}
+      <div className="dialog-actions">
+        <button onClick={() => setConfirm(null)}>{confirm.kind === 'result' ? 'Закрыть' : 'Отмена'}</button>
+        {confirm.kind !== 'result' && <button className="primary" onClick={() => {
+          const current = confirm;
+          if (current.kind === 'apply') return performApply();
+          setConfirm(null);
+          if (current.kind === 'reload') void load();
+          if (current.kind === 'backup') void openBackup(current.backup);
+          if (current.kind === 'action') void run(async () => { await api.action(profileId, service.id, current.action); await refresh(); });
+        }}>{confirm.kind === 'apply' ? 'Применить' : 'Подтвердить'}</button>}
+      </div>
+    </Modal>}
+  </section>;
+
+  async function openBackup(backup) {
+    await run(async () => {
+      const saved = await api.backup(profileId, service.id, backup);
+      const current = await api.config(profileId, service.id);
+      setBase(current);
+      setDraft(saved.text);
+      setTab('editor');
+    });
+  }
+}

@@ -1,0 +1,232 @@
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { createRoot } from 'react-dom/client';
+import { ArrowDownUp, ChevronDown, CircleHelp, Laptop, Moon, Plus, Search, Server, Sun, Terminal as TerminalIcon,
+  X, Cable, ShieldCheck, Database, Pencil, Plug, SquareTerminal, Network, ArrowRight, LoaderCircle, CheckCircle2 } from 'lucide-react';
+import { ProfileDialog, ConnectDialog, Modal } from './dialogs.jsx';
+import { Workspace } from './workspace.jsx';
+import './style.css';
+
+const api = window.panel;
+
+function App() {
+  const [vault, setVault] = useState({ profiles: [], available: false, loading: true });
+  const [connections, setConnections] = useState({});
+  const [selected, setSelected] = useState([]);
+  const [active, setActive] = useState(null);
+  const [search, setSearch] = useState('');
+  const [dialog, setDialog] = useState(null);
+  const [notice, setNotice] = useState(null);
+  const dirtyServices = useRef(new Map());
+  const [theme, setTheme] = useState(() => localStorage.getItem('theme') || 'system');
+  const [systemDark, setSystemDark] = useState(() => matchMedia('(prefers-color-scheme: dark)').matches);
+  const dark = theme === 'dark' || theme === 'system' && systemDark;
+  const profiles = vault.profiles;
+  const markDirty = useCallback((profileId, serviceId, dirty) => {
+    const services = dirtyServices.current.get(profileId) || new Set();
+    if (dirty) services.add(serviceId);
+    else services.delete(serviceId);
+    if (services.size) dirtyServices.current.set(profileId, services);
+    else dirtyServices.current.delete(profileId);
+  }, []);
+
+  const report = (error, type = 'error') => setNotice({ message: error?.message || String(error), type });
+  const refreshProfiles = async () => setVault(await api.profiles());
+  useEffect(() => {
+    refreshProfiles().catch(error => {
+      setVault(previous => ({ ...previous, loading: false }));
+      report(error);
+    });
+    return api.onSession(({ id, type }) => {
+      if (type === 'closed') setConnections(previous => previous[id] ?
+        { ...previous, [id]: { ...previous[id], status: 'closed', error: 'SSH-соединение закрыто.' } } : previous);
+    });
+  }, []);
+  useEffect(() => {
+    const preventClose = event => {
+      if (!dirtyServices.current.size) return;
+      event.preventDefault();
+      event.returnValue = false;
+    };
+    window.addEventListener('beforeunload', preventClose);
+    return () => window.removeEventListener('beforeunload', preventClose);
+  }, []);
+  useEffect(() => {
+    const media = matchMedia('(prefers-color-scheme: dark)');
+    const onChange = event => setSystemDark(event.matches);
+    media.addEventListener('change', onChange);
+    return () => media.removeEventListener('change', onChange);
+  }, []);
+  useEffect(() => {
+    document.documentElement.dataset.theme = dark ? 'dark' : 'light';
+    localStorage.setItem('theme', theme);
+  }, [dark, theme]);
+
+  const filtered = useMemo(() => profiles.filter(profile =>
+    (profile.label + ' ' + profile.host + ' ' + profile.username).toLocaleLowerCase().includes(search.toLocaleLowerCase().trim())),
+  [profiles, search]);
+
+  function updateConnection(id, value) {
+    setConnections(previous => ({ ...previous, [id]: { loaded: previous[id]?.loaded, ...value } }));
+  }
+  async function connect(profile, credentials, trusted, focus = true) {
+    if (connections[profile.id]?.status === 'connecting' && !trusted) return;
+    if (focus) setActive(profile.id);
+    updateConnection(profile.id, { status: 'connecting' });
+    try {
+      const result = await api.connect(profile.id, credentials, trusted);
+      if (result.trust) {
+        updateConnection(profile.id, { status: 'trust', fingerprint: result.trust, credentials });
+      } else {
+        updateConnection(profile.id, { status: 'ready', loaded: true });
+        await refreshProfiles();
+      }
+    } catch (error) {
+      updateConnection(profile.id, { status: 'error', error: error.message });
+    }
+  }
+
+  function requestConnect(profile, focus = true) {
+    if (focus) setActive(profile.id);
+    if (connections[profile.id]?.status === 'ready') return;
+    if (connections[profile.id]?.status === 'trust' || connections[profile.id]?.status === 'connecting') return;
+    if (!profile.hasSecret && profile.auth === 'password') {
+      updateConnection(profile.id, { status: 'credentials' });
+    } else {
+      void connect(profile, {}, undefined, focus);
+    }
+  }
+
+  async function closeTab(id, confirmed = false) {
+    if (!confirmed && dirtyServices.current.has(id)) {
+      setDialog({ kind: 'close', id });
+      return;
+    }
+    try {
+      await api.disconnect(id);
+      setConnections(previous => {
+        const updated = { ...previous };
+        delete updated[id];
+        return updated;
+      });
+      if (active === id) setActive(Object.keys(connections).find(other => other !== id) || null);
+    } catch (error) { report(error); }
+  }
+
+  async function save(form) {
+    const profile = await api.saveProfile(form);
+    await refreshProfiles();
+    setDialog(null);
+    if (form.connect) {
+      await connect(profile, { secret: form.secret, sudoSecret: form.sudoSecret });
+    } else report('Профиль сохранён', 'success');
+  }
+
+  async function remove(profile) {
+    try {
+      await api.deleteProfile(profile.id);
+      setSelected(previous => previous.filter(id => id !== profile.id));
+      if (connections[profile.id]) await closeTab(profile.id, true);
+      await refreshProfiles();
+      setDialog(null);
+      report('Профиль удалён', 'success');
+    } catch (error) { report(error); }
+  }
+
+  function connectSelected() {
+    const list = profiles.filter(profile => selected.includes(profile.id));
+    if (list.length) {
+      setActive(list[0].id);
+      for (const profile of list) requestConnect(profile, false);
+    }
+  }
+
+  const tabs = Object.keys(connections).map(id => profiles.find(profile => profile.id === id)).filter(Boolean);
+  const themeIcon = { system: Laptop, dark: Moon, light: Sun };
+  const ThemeIcon = themeIcon[theme] ?? Laptop;
+  const themeLabels = { system: 'Системная', dark: 'Тёмная', light: 'Светлая' };
+
+  return <div className="app">
+    <header className="top">
+      <div className="brand"><div className="brand-mark"><Network size={20} /></div><div><strong>XVEI Panel</strong><small>SSH Manager</small></div></div>
+      <div className="top-actions">
+        <span className="online-count"><i className="status-dot ready" />{tabs.filter(p => connections[p.id]?.status === 'ready').length} подключено</span>
+        <div className="theme-control" title="Тема оформления"><ThemeIcon size={16} /><select aria-label="Тема оформления" value={theme} onChange={event => setTheme(event.target.value)}>{Object.entries(themeLabels).map(([id, label]) => <option key={id} value={id}>{label}</option>)}</select><ChevronDown size={13} /></div>
+        <button className="icon-button" title="Справка" aria-label="Справка" onClick={() => setDialog({ kind: 'help' })}><CircleHelp size={18} /></button>
+      </div>
+    </header>
+    <aside className="sidebar">
+      <div className="sidebar-head"><div className="sidebar-title"><h2>Серверы</h2><span className="count">{profiles.length}</span></div><button className="icon-button add-button" title="Добавить сервер" aria-label="Добавить сервер" onClick={() => setDialog({ kind: 'profile' })}><Plus size={18} /></button></div>
+      <label className="search"><Search size={16} /><input placeholder="Найти сервер" aria-label="Найти сервер" value={search} onChange={event => setSearch(event.target.value)} /></label>
+      <div className="server-list">
+        {filtered.map(profile => {
+          const status = connections[profile.id]?.status || '';
+          return <div className={'server-row' + (active === profile.id ? ' current' : '')} key={profile.id}>
+            <input type="checkbox" aria-label={'Выбрать ' + profile.label} checked={selected.includes(profile.id)} onChange={event => setSelected(previous => event.target.checked ? [...previous, profile.id] : previous.filter(id => id !== profile.id))} />
+            <button className="server-name" type="button" onClick={() => requestConnect(profile)} title={profile.host + ':' + profile.port}>
+              <span className="server-icon"><Server size={17} /><i className={'status-dot ' + status} /></span>
+              <span><strong>{profile.label}</strong><small>{profile.username}@{profile.host}</small></span>
+            </button>
+            <button className="icon-button edit-profile" title="Настройки сервера" aria-label={'Настройки ' + profile.label} onClick={() => setDialog({ kind: 'profile', profile })}><Pencil size={14} /></button>
+          </div>;
+        })}
+        {!filtered.length && <div className="sidebar-empty">{vault.loading ? 'Загрузка…' : search ? 'Серверы не найдены' : 'Список серверов пуст'}</div>}
+      </div>
+      <div className="sidebar-foot">
+        {!!selected.length && <button className="primary full" onClick={connectSelected}><Plug size={16} />Подключить ({selected.length})</button>}
+        <div className="vault-state"><ShieldCheck size={17} /><span>{vault.available ? 'Профили зашифрованы' : 'Профили на время сеанса'}</span></div>
+      </div>
+    </aside>
+    <main className="main">
+      <div className="tabs" aria-label="Подключения">
+        {tabs.map(profile => <div key={profile.id} className={'tab' + (active === profile.id ? ' active' : '')}>
+          <button onClick={() => setActive(profile.id)} aria-current={active === profile.id ? 'page' : undefined}><i className={'status-dot ' + connections[profile.id].status} />{profile.label}</button>
+          <button className="icon-button close-tab" title="Закрыть подключение" aria-label={'Закрыть ' + profile.label} disabled={connections[profile.id].status === 'connecting'} onClick={() => void closeTab(profile.id)}><X size={14} /></button>
+        </div>)}
+        <button className="icon-button tab-add" title="Добавить сервер" aria-label="Добавить сервер" onClick={() => setDialog({ kind: 'profile' })}><Plus size={17} /></button>
+      </div>
+      {vault.vaultError && <p className="banner warning">{vault.vaultError}</p>}
+      <div className="content">
+        {!active && <div className="welcome">
+          <div className="welcome-mark"><Cable size={36} /></div>
+          <h1>Управление серверами</h1>
+          <p>Подключитесь по SSH, чтобы посмотреть службы, изменить конфигурацию или открыть терминал.</p>
+          <button className="primary" onClick={() => setDialog({ kind: 'profile' })}><Plus size={18} />Добавить сервер<ArrowRight size={16} /></button>
+          <div className="welcome-features">
+            <span><Server size={19} />Туннели</span><span><Database size={19} />Конфигурации</span><span><SquareTerminal size={19} />SSH</span>
+          </div>
+        </div>}
+        {tabs.map(profile => {
+          const connection = connections[profile.id];
+          return <div className="work-host" hidden={active !== profile.id} key={profile.id}>
+            {connection.loaded && <div hidden={connection.status !== 'ready'}>
+              <Workspace profile={profile} dark={dark} report={report} visible={active === profile.id}
+                connected={connection.status === 'ready'} markDirty={markDirty} />
+            </div>}
+            {connection.status !== 'ready' &&
+              <div className="connection-card">
+                <div className="welcome-mark">{connection.status === 'connecting' ? <LoaderCircle className="spin" size={28} /> : <Server size={28} />}</div>
+                <h1>{profile.label}</h1><p>{profile.username}@{profile.host}:{profile.port}</p>
+                {connection.status === 'connecting' && <p>Подключение по SSH…</p>}
+                {connection.status === 'trust' && <div className="trust"><h2>Подтвердите ключ сервера</h2><p>Сверьте отпечаток с отпечатком своего сервера.</p><code>{connection.fingerprint}</code><button className="primary" onClick={() => void connect(profile, connection.credentials, connection.fingerprint)}><ShieldCheck size={17} />Подтвердить и подключиться</button></div>}
+                {['error', 'closed', 'credentials'].includes(connection.status) && <ConnectDialog profile={profile} error={connection.error} onConnect={credentials => connect(profile, credentials)} />}
+              </div>}
+          </div>;
+        })}
+      </div>
+    </main>
+    {notice && <div role="status" className={'toast ' + notice.type}>
+      {notice.type === 'success' ? <CheckCircle2 size={18} /> : <CircleHelp size={18} />}<span>{notice.message}</span>
+      <button className="icon-button" title="Закрыть уведомление" aria-label="Закрыть уведомление" onClick={() => setNotice(null)}><X size={16} /></button>
+    </div>}
+    {dialog?.kind === 'profile' && <ProfileDialog profile={dialog.profile} available={vault.available}
+      disabled={['connecting', 'ready'].includes(connections[dialog.profile?.id]?.status)}
+      onClose={() => setDialog(null)} onSave={save} onRemove={profile => setDialog({ kind: 'remove', profile })} />}
+    {dialog?.kind === 'remove' && <Modal title="Удалить профиль" onClose={() => setDialog(null)}><p>Удалить профиль «{dialog.profile.label}» с этого компьютера?</p><div className="dialog-actions"><button onClick={() => setDialog(null)}>Отмена</button><button className="danger" onClick={() => void remove(dialog.profile)}>Удалить</button></div></Modal>}
+    {dialog?.kind === 'close' && <Modal title="Закрыть вкладку" onClose={() => setDialog(null)}><p>Закрыть подключение и сбросить неприменённые изменения?</p><div className="dialog-actions"><button onClick={() => setDialog(null)}>Отмена</button><button className="danger" onClick={() => { void closeTab(dialog.id, true); setDialog(null); }}>Закрыть</button></div></Modal>}
+    {dialog?.kind === 'help' && <Modal title="Управление по SSH" onClose={() => setDialog(null)}>
+      <ul className="help-list"><li><Plug size={18} />Нажмите на сервер для подключения. Отметьте несколько профилей, чтобы открыть их одновременно.</li><li><ArrowDownUp size={18} />Копируйте выделенные блоки в редакторе и вставляйте их в других вкладках.</li><li><TerminalIcon size={18} />Откройте «SSH», чтобы работать с сервером вручную.</li></ul>
+    </Modal>}
+  </div>;
+}
+
+createRoot(document.getElementById('root')).render(<App />);
