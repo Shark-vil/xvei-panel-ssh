@@ -2,8 +2,9 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { createRoot } from 'react-dom/client';
 import { ArrowDownUp, ChevronDown, CircleHelp, Laptop, Moon, Plus, Search, Server, Sun, Terminal as TerminalIcon,
   X, Cable, ShieldCheck, Database, Pencil, Plug, SquareTerminal, Network, ArrowRight, LoaderCircle, CheckCircle2,
-  Settings, RefreshCw, Download } from 'lucide-react';
+  Settings, RefreshCw, Download, Bot } from 'lucide-react';
 import { ProfileDialog, ConnectDialog, Modal } from './dialogs.jsx';
+import { AgentChat, AgentSettings } from './agent.jsx';
 import { Workspace } from './workspace.jsx';
 import { ShortcutContext } from './shortcut-context.jsx';
 import { defaultShortcuts, readShortcuts, shortcutFromEvent, shortcutLabels } from './shortcuts.mjs';
@@ -27,6 +28,8 @@ function App() {
   const [autoUpdate, setAutoUpdate] = useState(() => localStorage.getItem('autoUpdate') !== 'off');
   const [shortcuts, setShortcuts] = useState(() => readShortcuts(localStorage.getItem('editorShortcuts')));
   const [settingsPage, setSettingsPage] = useState('appearance');
+  const [agent, setAgent] = useState(null);
+  const [proposals, setProposals] = useState([]);
   const [recording, setRecording] = useState(null);
   const [shortcutError, setShortcutError] = useState('');
   const updateBusy = useRef(false);
@@ -55,6 +58,12 @@ function App() {
   }, [notice]);
   useEffect(() => { api.version().then(setVersion).catch(report); }, []);
   useEffect(() => {
+    api.agentSettings().then(setAgent).catch(report);
+    return api.onAgentProposal(proposal => setProposals(previous =>
+      [...previous.filter(item => item.serverId !== proposal.serverId),
+        ...previous.filter(item => item.serverId === proposal.serverId).slice(-7), proposal]));
+  }, []);
+  useEffect(() => {
     localStorage.setItem('autoUpdate', autoUpdate ? 'on' : 'off');
     if (!autoUpdate) return;
     const initial = setTimeout(() => void checkUpdates(false), 1500);
@@ -77,8 +86,11 @@ function App() {
       report(error);
     });
     return api.onSession(({ id, type }) => {
-      if (type === 'closed') setConnections(previous => previous[id] ?
-        { ...previous, [id]: { ...previous[id], status: 'closed', error: 'SSH-соединение закрыто.' } } : previous);
+      if (type === 'closed') {
+        setProposals(previous => previous.filter(item => item.serverId !== id));
+        setConnections(previous => previous[id] ?
+          { ...previous, [id]: { ...previous[id], status: 'closed', error: 'SSH-соединение закрыто.' } } : previous);
+      }
     });
   }, []);
   useEffect(() => {
@@ -210,6 +222,7 @@ function App() {
       <div className="top-actions">
         <span className="online-count"><i className="status-dot ready" />{tabs.filter(p => connections[p.id]?.status === 'ready').length} подключено</span>
         {updateInfo?.update && <button className="primary" onClick={() => { setSettingsPage('updates'); setDialog({ kind: 'settings' }); }}><Download size={16} />Доступна {updateInfo.latest}</button>}
+        {agent?.mcpUrl && <button onClick={() => setDialog({ kind: 'agent' })}><Bot size={17} />AI агент</button>}
         <button className="icon-button" title="Настройки" aria-label="Настройки" onClick={() => setDialog({ kind: 'settings' })}><Settings size={19} /></button>
         <button className="icon-button" title="Справка" aria-label="Справка" onClick={() => setDialog({ kind: 'help' })}><CircleHelp size={18} /></button>
       </div>
@@ -260,7 +273,8 @@ function App() {
           return <div className="work-host" hidden={active !== profile.id} key={profile.id}>
             {connection.loaded && <div hidden={connection.status !== 'ready'}>
               <Workspace profile={profile} dark={dark} report={report} visible={active === profile.id}
-                connected={connection.status === 'ready'} markDirty={markDirty} />
+                connected={connection.status === 'ready'} markDirty={markDirty} proposals={proposals.filter(item => item.serverId === profile.id)}
+                dismissProposal={id => setProposals(previous => previous.filter(item => item.id !== id))} />
             </div>}
             {connection.status !== 'ready' &&
               <div className="connection-card">
@@ -289,12 +303,19 @@ function App() {
     {dialog?.kind === 'help' && <Modal title="Управление по SSH" onClose={() => setDialog(null)}>
       <ul className="help-list"><li><Plug size={18} />Нажмите на сервер для подключения. Отметьте несколько профилей, чтобы открыть их одновременно.</li><li><ArrowDownUp size={18} />Копируйте выделенные блоки в редакторе и вставляйте их в других вкладках.</li><li><TerminalIcon size={18} />Откройте «SSH», чтобы работать с сервером вручную.</li></ul>
     </Modal>}
+    {dialog?.kind === 'agent' && <AgentChat servers={tabs.filter(profile => connections[profile.id]?.status === 'ready')}
+      initialServer={connections[active]?.status === 'ready' ? active : ''} settings={agent} proposals={proposals}
+      close={() => setDialog(null)} openServer={id => { setActive(id); setDialog(null); }} />}
     {dialog?.kind === 'settings' && <Modal title="Настройки" onClose={() => { setDialog(null); setRecording(null); setShortcutError(''); }}>
       <nav className="settings-nav" aria-label="Разделы настроек">
-        {Object.entries({ appearance: 'Оформление', shortcuts: 'Клавиши', updates: 'Обновления' }).map(([id, label]) =>
+        {Object.entries({ appearance: 'Оформление', shortcuts: 'Клавиши', updates: 'Обновления', agent: 'AI агент' }).map(([id, label]) =>
           <button key={id} className={settingsPage === id ? 'active' : ''} aria-current={settingsPage === id ? 'page' : undefined}
             onClick={() => { setSettingsPage(id); setRecording(null); setShortcutError(''); }}>{label}</button>)}
       </nav>
+      {settingsPage === 'agent' && (agent ? <AgentSettings settings={agent} onSave={state => {
+        setAgent(state);
+        if (!state.enabled || state.permissionMode === 'read') setProposals([]);
+      }} /> : <p role="status">Загрузка настроек AI…</p>)}
       {settingsPage === 'appearance' && <div className="profile-form">
         <label>Тема оформления<div className="theme-control"><ThemeIcon size={16} />
           <select aria-label="Тема оформления" value={theme} onChange={event => setTheme(event.target.value)}>

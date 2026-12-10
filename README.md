@@ -57,6 +57,16 @@ If XVEI supports the `vpn` command, the tab also manages AmneziaWG and WireGuard
 
 XVEI-managed VPN containers, WARP and Tor appear in the server overview. On servers with the latest XVEI script, use the XVEI tab to select direct, Xray SOCKS5, WARP or Tor egress for each managed VPN. The same tab runs server monitoring, checks for updates, and can update the managed WARP container or the installed Tor package.
 
+## Optional AI agent
+
+Open **Settings → AI agent**, enable the agent, and save the API base URL, a model with function calling, and an API key if the provider requires one. The endpoint must support OpenAI-compatible Chat Completions. For example, enter `https://api.openai.com/v1` or the base URL of a local provider on `localhost`. The optional HTTP, HTTPS or SOCKS5 proxy applies only to AI API requests and accepts addresses without proxy credentials. Settings and API keys use the OS encrypted store when available.
+
+Connect a server in the panel, open **AI agent** in the top bar and select the server. You can ask for its services and statuses or request a specific change, such as a new Xray routing rule. Allow sharing configs and logs in the chat to let the model inspect their contents. Those files may contain credentials. Open **View proposals** to review a config diff or a prefilled XVEI form and confirm it using the panel's existing controls.
+
+The **Permission mode** setting applies to the chat and external MCP clients. **Read only** disables change proposals. **Confirm every tool** requires one-time approval for each tool call. **Confirm changes** lets tools collect information and prepare proposals. In both editing modes, the panel asks before applying a change and shows the target server and the diff or action. The application currently displays these controls in Russian.
+
+Enabling the agent also starts a loopback MCP endpoint using Streamable HTTP (MCP revision `2025-11-25`). Use the URL from settings and pass the copied token in the `Authorization: Bearer …` header of your local MCP client. The address and token are generated anew when MCP restarts. The client can discover tools with `tools/list` and load the guide from `xvei-panel://guide` or the `xvei-panel-operator` prompt. Config and log reads from an external client require approval in the panel. MCP uses existing SSH connections and exposes only the panel's service operations and proposals.
+
 ## Build and test
 
 Requires Node.js 24.

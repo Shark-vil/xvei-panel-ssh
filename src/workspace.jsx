@@ -19,8 +19,9 @@ const icons = { xray: Network, xdns: Cable, hysteria: Waves, naive: Network, tur
 const statuses = { active: 'Работает', inactive: 'Остановлена', failed: 'Ошибка', activating: 'Запуск', deactivating: 'Остановка',
   running: 'Работает', exited: 'Остановлена', created: 'Создана', restarting: 'Перезапуск', dead: 'Ошибка', paused: 'Приостановлена' };
 const statusLabel = service => statuses[service.state] || service.state || 'Неизвестно';
+const serviceActions = { start: 'Запустить службу', stop: 'Остановить службу', restart: 'Перезапустить службу' };
 
-export function Workspace({ profile, dark, report, visible, connected, markDirty }) {
+export function Workspace({ profile, dark, report, visible, connected, markDirty, proposals, dismissProposal }) {
   const [services, setServices] = useState([]);
   const [loading, setLoading] = useState(true);
   const [screen, setScreen] = useState('overview');
@@ -33,6 +34,8 @@ export function Workspace({ profile, dark, report, visible, connected, markDirty
   const [xveiError, setXveiError] = useState('');
   const [xveiBusy, setXveiBusy] = useState(false);
   const [revision, setRevision] = useState(0);
+  const [reviewId, setReviewId] = useState('');
+  const proposal = proposals.find(item => item.id === reviewId);
   const drafts = useRef(new Set());
   const scanning = useRef(false);
   const recordDraft = React.useCallback((id, service, dirty) => {
@@ -65,6 +68,16 @@ export function Workspace({ profile, dark, report, visible, connected, markDirty
     setScreen(service.id);
   }
 
+  function review(item) {
+    if (item.kind === 'xvei') setScreen('xvei');
+    else {
+      const service = services.find(service => service.id === item.serviceId);
+      if (!service) { report('Служба не найдена. Обновите список служб.'); return; }
+      open(service);
+    }
+    setReviewId(item.id);
+  }
+
   return <div className="workspace">
     <div className="workspace-heading">
       <div className="workspace-identity"><div className="workspace-icon"><Server size={25} /></div><div><h1>{profile.label}</h1><p>{profile.username}@{profile.host}:{profile.port} <span>·</span> SSH</p></div></div>
@@ -80,6 +93,15 @@ export function Workspace({ profile, dark, report, visible, connected, markDirty
       <button disabled={xveiBusy} className={screen === 'ssh' ? 'active terminal-tab' : 'terminal-tab'} onClick={() => { setWithTerminal(true); setScreen('ssh'); }}><SquareTerminal size={17} />SSH</button>
     </nav>
     {error && <p role="alert" className="banner error">{error}</p>}
+    {connected && proposals.length > 0 && <section className="data-card agent-proposals" aria-label="Предложения AI">
+      <h3>Предложения AI</h3>
+      {proposals.map(item => <div className="data-row" key={item.id}>
+        <span>{item.kind === 'config' ? item.file : item.kind === 'xvei' ? 'XVEI · ' + item.action :
+          serviceActions[item.action] + ' · ' + (services.find(service => service.id === item.serviceId)?.label || item.serviceId)}</span>
+        <button disabled={loading || xveiBusy} onClick={() => review(item)}>Открыть</button>
+        <button onClick={() => dismissProposal(item.id)}>Отклонить</button>
+      </div>)}
+    </section>}
     <div hidden={screen !== 'overview'}>
       <div className="section-toolbar"><div className="section-title"><h2>Службы</h2><span className="count">{services.length}</span></div>
         {capabilities?.inbound && <button className="primary" onClick={() => setScreen('xvei')}><Plus size={16} />Добавить службу</button>}
@@ -99,10 +121,11 @@ export function Workspace({ profile, dark, report, visible, connected, markDirty
     {services.filter(service => visited.includes(service.id)).map(service =>
       <div key={service.id} hidden={screen !== service.id}>
         <Service profileId={profile.id} service={service} dark={dark} report={report} refresh={refresh} markDirty={recordDraft} revision={revision}
+          serverLabel={profile.label} proposal={proposal?.serviceId === service.id ? proposal : null} dismissProposal={dismissProposal}
           visible={visible && screen === service.id} owned={capabilities?.owned} openXvei={capabilities && (() => setScreen('xvei'))} />
       </div>)}
     {screen === 'xvei' && <XveiManagement id={profile.id} capabilities={capabilities} problem={xveiError}
-      services={services}
+      services={services} serverLabel={profile.label} proposal={proposal?.kind === 'xvei' ? proposal : null} dismissProposal={dismissProposal}
       hasDraft={() => Boolean(drafts.current.size)} onBusy={setXveiBusy}
       onMutation={refresh} report={report} />}
     {screen === 'ufw' && connected && <Firewall id={profile.id} />}
@@ -113,8 +136,8 @@ export function Workspace({ profile, dark, report, visible, connected, markDirty
   </div>;
 }
 
-function DiffView({ original, draft }) {
-  const parts = useMemo(() => diffLines(original, draft, { timeout: 500, maxEditLength: 3000 }), [original, draft]);
+function DiffView({ original, draft, prepared }) {
+  const parts = useMemo(() => prepared ?? diffLines(original, draft, { timeout: 500, maxEditLength: 3000 }), [original, draft, prepared]);
   if (!parts) return <p className="banner warning">Изменения слишком объёмные для предпросмотра.</p>;
   let count = 0;
   let truncated = false;
@@ -133,7 +156,7 @@ function DiffView({ original, draft }) {
   return <><pre className="diff">{rows.length ? rows : 'Изменений нет'}</pre>{truncated && <p>Показаны первые 2000 изменённых строк.</p>}</>;
 }
 
-function Service({ profileId, service, dark, report, refresh, markDirty, revision, visible, owned, openXvei }) {
+function Service({ profileId, serverLabel, service, dark, report, refresh, markDirty, revision, visible, owned, openXvei, proposal, dismissProposal }) {
   const { save: saveShortcut } = useContext(ShortcutContext);
   const operationsOnly = ['amneziawg', 'wireguard-wss', 'warp', 'tor'].includes(service.kind) && !service.file;
   const [tab, setTab] = useState(operationsOnly ? 'log' : 'editor');
@@ -233,14 +256,36 @@ function Service({ profileId, service, dark, report, refresh, markDirty, revisio
     });
   };
 
-  function performApply() {
+  function performApply(content = draft, hash = base.hash, proposalId) {
     setConfirm(null);
     void run(async () => {
-      const content = draft;
-      const result = await api.apply(profileId, service.id, content, base.hash, false);
+      const result = await api.apply(profileId, service.id, content, hash, false);
       setBase({ text: content, hash: result.hash });
+      setDraft(content);
+      if (proposalId) dismissProposal(proposalId);
       report('Конфигурация применена', 'success');
       await refresh();
+    });
+  }
+
+  function reviewProposal() {
+    if (proposal.kind === 'service') {
+      if (service.external) { setError('Служба управляется внешним инструментом.'); return; }
+      setConfirm({ kind: 'action', action: proposal.action, label: serviceActions[proposal.action], proposalId: proposal.id });
+      return;
+    }
+    if (readOnly || dirty || service.file !== proposal.file) {
+      setError(dirty ? 'Сначала примените или сбросьте текущий черновик.' : 'Файл недоступен для этой правки.');
+      return;
+    }
+    void run(async () => {
+      const current = await api.config(profileId, service.id);
+      if (current.hash !== proposal.baseHash) throw new Error('Файл изменился. Попросите агента подготовить новую правку.');
+      const parts = diffLines(current.text, proposal.text, { timeout: 500, maxEditLength: 3000 });
+      if (!parts || parts.reduce((count, part) => count + (part.added || part.removed ? part.count : 0), 0) > 2000) {
+        throw new Error('Для полной проверки разбейте правку на несколько предложений.');
+      }
+      setConfirm({ kind: 'apply', proposalId: proposal.id, current, parts });
     });
   }
 
@@ -257,6 +302,10 @@ function Service({ profileId, service, dark, report, refresh, markDirty, revisio
     {readOnly && service.reason && <p className="banner warning"><Lock size={16} />{service.reason}</p>}
     {error && <p className="banner error" role="alert">{error}</p>}
     {geoError && ['editor', 'forms'].includes(tab) && <p className="banner warning" role="status">{geoError}</p>}
+    {proposal && <div className="section-toolbar">
+      <button disabled={busy} onClick={reviewProposal}><GitCompareArrows size={16} />
+        {proposal.kind === 'config' ? 'Проверить правку AI' : 'Проверить действие AI'}</button>
+    </div>}
     <nav className="segments" aria-label={'Разделы ' + service.name}>
       {!operationsOnly && <button className={tab === 'editor' ? 'active' : ''} onClick={() => setTab('editor')}><FileCode2 size={16} />Конфигурация</button>}
       {service.kind === 'xray' && service.format !== 'yaml' && <button className={tab === 'forms' ? 'active' : ''} onClick={() => setTab('forms')}><Network size={16} />Подключения и правила</button>}
@@ -301,26 +350,33 @@ function Service({ profileId, service, dark, report, refresh, markDirty, revisio
       void run(async () => setDns(await api.dns(profileId, service.id, domain)));
     }}><label>Домен делегирования<input value={domain} onChange={event => setDomain(event.target.value)} placeholder="t.example.com" required /></label>
       <button className="primary" disabled={busy}><Activity size={16} />Проверить NS</button>{dns && <pre className="output">{dns}</pre>}</form>}
-    {confirm && <Modal wide={confirm.kind === 'apply' || confirm.kind === 'result'} title={{
-      apply: 'Применить изменения', reload: 'Перечитать конфигурацию', action: confirm.label,
+    {confirm && (!confirm.proposalId || proposal?.id === confirm.proposalId) && <Modal wide={confirm.kind === 'apply' || confirm.kind === 'result'} title={{
+      apply: confirm.proposalId ? 'Подтвердить правку AI' : 'Применить изменения', reload: 'Перечитать конфигурацию', action: confirm.label,
       result: 'Результат проверки', backup: 'Открыть резервную копию'
     }[confirm.kind]} onClose={() => setConfirm(null)}>
+      {confirm.proposalId && <p className="muted">{serverLabel} · {service.name}</p>}
       {confirm.kind === 'apply' && <><p className="diff-heading"><GitCompareArrows size={17} /><code>{service.file}</code></p>
         {['inactive', 'exited', 'failed', 'created'].includes(service.state) && <p className="banner warning">Служба остановлена. Панель сохранит конфигурацию без запуска службы.</p>}
-        <DiffView original={base.text} draft={draft} /></>}
+        <DiffView original={confirm.current?.text ?? base.text} draft={confirm.proposalId ? proposal.text : draft} prepared={confirm.parts} /></>}
       {confirm.kind === 'action' && <p>{service.name} · {service.label}</p>}
       {confirm.kind === 'result' && <pre className="output">{confirm.message}</pre>}
       {confirm.kind === 'reload' && <p>Перечитать файл с сервера и сбросить изменения в редакторе?</p>}
       {confirm.kind === 'backup' && <p>Заменить текущий черновик содержимым копии «{confirm.backup}»?</p>}
       <div className="dialog-actions">
+        {confirm.proposalId && <button className="push" onClick={() => { dismissProposal(confirm.proposalId); setConfirm(null); }}>Отклонить предложение</button>}
         <button onClick={() => setConfirm(null)}>{confirm.kind === 'result' ? 'Закрыть' : 'Отмена'}</button>
         {confirm.kind !== 'result' && <button className="primary" onClick={() => {
           const current = confirm;
-          if (current.kind === 'apply') return performApply();
+          if (current.kind === 'apply') return current.proposalId ?
+            performApply(proposal.text, current.current.hash, current.proposalId) : performApply();
           setConfirm(null);
           if (current.kind === 'reload') void load();
           if (current.kind === 'backup') void openBackup(current.backup);
-          if (current.kind === 'action') void run(async () => { await api.action(profileId, service.id, current.action); await refresh(); });
+          if (current.kind === 'action') void run(async () => {
+            await api.action(profileId, service.id, current.action);
+            if (current.proposalId) dismissProposal(current.proposalId);
+            await refresh();
+          });
         }}>{confirm.kind === 'apply' ? 'Применить' : 'Подтвердить'}</button>}
       </div>
     </Modal>}

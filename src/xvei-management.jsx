@@ -23,8 +23,9 @@ const titles = { 'add-inbound': 'Добавить подключение XVEI', 
 const reads = ['config', 'link', 'command', 'inbound-links', 'check-updates'];
 const withOutput = [...reads, 'monitor', 'monitor-init', 'update-proxy'];
 
-export function XveiManagement({ id, capabilities, problem, services, hasDraft, onMutation, onBusy, report }) {
+export function XveiManagement({ id, capabilities, problem, services, hasDraft, onMutation, onBusy, report, serverLabel, proposal, dismissProposal }) {
   const [dialog, setDialog] = useState(null);
+  const [proposalId, setProposalId] = useState(null);
   const [output, setOutput] = useState('');
   const [form, setForm] = useState({});
   const [modes, setModes] = useState([]);
@@ -49,10 +50,11 @@ export function XveiManagement({ id, capabilities, problem, services, hasDraft, 
     return () => { current = false; };
   }, [id, capabilities?.vpn]);
 
-  function open(action, fields = {}) {
+  function open(action, fields = {}, id = null) {
     setError('');
     setOutput('');
     setForm(fields);
+    setProposalId(id);
     setDialog(action);
   }
   const field = key => event => setForm(previous => ({ ...previous, [key]: event.target.value }));
@@ -70,6 +72,7 @@ export function XveiManagement({ id, capabilities, problem, services, hasDraft, 
     if (!readOnly) onBusy(true);
     try {
       const result = await api.xveiAction(id, dialog, form);
+      if (proposalId) dismissProposal(proposalId);
       if (withOutput.includes(dialog)) setOutput(result.trim() || 'Операция завершена.');
       else setDialog(null);
       if (!readOnly) {
@@ -87,6 +90,11 @@ export function XveiManagement({ id, capabilities, problem, services, hasDraft, 
   const inbound = dialog === 'add-inbound';
   const kind = form.kind;
   return <div className="forms">
+    {proposal && <div className="inline">
+      <button disabled={busy} onClick={() => {
+        open(proposal.action, proposal.form, proposal.id);
+      }}>Проверить предложение AI · {titles[proposal.action]}</button>
+    </div>}
     {error && !dialog && <p className="banner error" role="alert">{error}</p>}
     {(capabilities.monitor || capabilities.checkUpdates || capabilities.proxyUpdates) && <section className="data-card">
       <div className="section-toolbar"><h3>Обслуживание сервера</h3></div>
@@ -144,12 +152,14 @@ export function XveiManagement({ id, capabilities, problem, services, hasDraft, 
         </div>}
       </div>)}
     </section>
-    {dialog && <Modal title={titles[dialog]} wide={Boolean(output)} onClose={() => { if (!busy) { setDialog(null); setOutput(''); } }}>
+    {dialog && (!proposalId || proposal?.id === proposalId) && <Modal title={titles[dialog]} wide={Boolean(output)}
+      onClose={() => { if (!busy) { setDialog(null); setOutput(''); } }}>
       <form className="profile-form" onSubmit={event => {
         if (output) { event.preventDefault(); return; }
         void submit(event);
       }}>
         <fieldset disabled={busy}>
+          {proposalId && <p className="muted">{serverLabel} · Предложение AI</p>}
           {inbound && <>
             <label>Тип подключения<select value={kind} onChange={event => {
               const next = event.target.value;
@@ -160,7 +170,8 @@ export function XveiManagement({ id, capabilities, problem, services, hasDraft, 
             <label>Тег<input value={form.tag || ''} onChange={field('tag')} placeholder="По умолчанию XVEI" /></label>
             {['vless-xhttp-reality', 'turnable'].includes(kind) && <label>{kind === 'turnable' ? 'Ссылка или ID звонка VK' : 'Назначение REALITY'}
               <input value={form.dest || ''} onChange={field('dest')} required /></label>}
-            {kind === 'shadowsocks' && <label>Шифр<select value={form.method} onChange={field('method')}>{ciphers.map(cipher => <option key={cipher}>{cipher}</option>)}</select></label>}
+            {kind === 'shadowsocks' && <label>Шифр<select value={form.method} onChange={field('method')}>
+              {[...new Set([...ciphers, form.method].filter(Boolean))].map(cipher => <option key={cipher}>{cipher}</option>)}</select></label>}
             {['hysteria2', 'naive', 'turnable'].includes(kind) && modeInput}
             {kind === 'vless-xdns' && <>
               <label>Делегируемый поддомен<input value={form.domain || ''} onChange={field('domain')} required /></label>
@@ -199,6 +210,10 @@ export function XveiManagement({ id, capabilities, problem, services, hasDraft, 
           {output && <pre className="output">{output}</pre>}
           {error && <p className="banner error" role="alert">{error}</p>}
           <div className="dialog-actions">
+            {proposalId && <button className="push" type="button" onClick={() => {
+              dismissProposal(proposalId);
+              setDialog(null);
+            }}>Отклонить предложение</button>}
             <button type="button" onClick={() => { setDialog(null); setOutput(''); }}>{output ? 'Закрыть' : 'Отмена'}</button>
             {output ? <button type="button" onClick={() => api.copy(output).then(() => report('Скопировано', 'success')).catch(report)}><Copy size={15} />Копировать</button> :
               <button className="primary">{busy ? 'Выполняется…' : reads.includes(dialog) ? 'Показать' : 'Подтвердить'}</button>}

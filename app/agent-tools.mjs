@@ -1,0 +1,171 @@
+import { readFile } from 'node:fs/promises';
+import { inspectConfig } from './config.mjs';
+import { discover, remoteConfig, serviceLogs } from './services.mjs';
+import { inboundArgs, inboundKinds, runXvei, vpnArgs, xveiCapabilities } from './xvei.mjs';
+import { firewall } from './ufw.mjs';
+
+export const skill = await readFile(new URL('./agent-skill.md', import.meta.url), 'utf8');
+const maxConfigSize = 1024 * 1024;
+const str = (maxLength = 256) => ({ type: 'string', maxLength });
+const oneOf = (...values) => ({ type: 'string', enum: values });
+const object = (properties, required = Object.keys(properties)) =>
+  ({ type: 'object', properties, required, additionalProperties: false });
+const server = { serverId: str() };
+const service = { ...server, serviceId: str() };
+const vpnActions = {
+  enable: ['kind', 'port', 'host', 'email'], port: ['kind', 'port'], route: ['kind', 'route', 'socksPort'],
+  disable: ['kind'], 'add-client': ['kind', 'client'], 'revoke-client': ['kind', 'client']
+};
+const xveiFields = {
+  'add-inbound': ['kind', 'tag', 'port', 'dest', 'method', 'mode', 'domain', 'nameserver', 'publicIp', 'listen'],
+  'inbound-mode': ['tag', 'mode'], 'remove-inbound': ['tag'], ...vpnActions
+};
+const xveiProperties = Object.fromEntries([...new Set(Object.values(xveiFields).flat())].map(key => [key, str(1024)]));
+Object.assign(xveiProperties, {
+  kind: oneOf(...inboundKinds, 'amneziawg', 'wireguard-wss'),
+  mode: oneOf('xray', 'native'), route: oneOf('direct', 'xray', 'warp', 'tor')
+});
+const definitions = [
+  ['list_servers', 'Список подключённых профилей с названием и ID.', object({})],
+  ['list_services', 'Обнаруженные службы, их статус, путь к конфигу, формат и ограничения.', object(server)],
+  ['read_config', 'Прочитать обнаруженный конфиг и получить baseHash. Может потребоваться согласие оператора.', object(service)],
+  ['read_logs', 'Последние строки журнала обнаруженной службы. Может потребоваться согласие оператора.', object(service)],
+  ['propose_config_edit', 'Предложить черновик для редактора. Каждая строка find должна совпасть с одним фрагментом текущего текста, затем её заменит replace. Разрешено до 20 последовательных замен.', object({
+    ...service, baseHash: { ...str(64), pattern: '^[a-f0-9]{64}$' },
+    edits: { type: 'array', minItems: 1, maxItems: 20, items: object({ find: str(maxConfigSize), replace: str(maxConfigSize) }) }
+  }), true],
+  ['propose_service_action', 'Предложить запуск, остановку или перезапуск обычной службы для подтверждения в её вкладке.', object({
+    ...service, action: oneOf('start', 'stop', 'restart')
+  }), true],
+  ['xvei_status', 'Возможности установленного XVEI, управляемые подключения и состояние VPN.', object(server)],
+  ['propose_xvei_action', 'Заполнить штатную форму XVEI. Для add-inbound укажи kind и поля протокола. Для inbound-mode/remove-inbound укажи tag. Для VPN укажи kind. enable требует host и port, port требует port, route требует route и для xray также socksPort, операции с клиентом требуют client. Порты передаются строками.', object({
+    ...server, action: oneOf(...Object.keys(xveiFields)), form: object(xveiProperties, [])
+  }), true],
+  ['firewall_status', 'Состояние и правила UFW. Изменения вносятся во вкладке UFW.', object(server)]
+];
+export const agentTools = definitions.map(([name, description, inputSchema, proposal]) => ({
+  name, description, inputSchema, annotations: { readOnlyHint: !proposal, openWorldHint: false }
+}));
+
+function valid(schema, value) {
+  if (schema.type === 'string') return typeof value === 'string' && !value.includes('\0') &&
+    (schema.maxLength === undefined || value.length <= schema.maxLength) &&
+    (!schema.enum || schema.enum.includes(value)) && (!schema.pattern || new RegExp(schema.pattern).test(value));
+  if (schema.type === 'array') return Array.isArray(value) && value.length >= schema.minItems &&
+    value.length <= schema.maxItems && value.every(item => valid(schema.items, item));
+  return value && typeof value === 'object' && !Array.isArray(value) &&
+    schema.required.every(key => Object.hasOwn(value, key)) &&
+    Object.entries(value).every(([key, item]) => Object.hasOwn(schema.properties, key) && valid(schema.properties[key], item));
+}
+
+export function editConfig(text, edits) {
+  const newline = text.includes('\r\n') ? '\r\n' : '\n';
+  for (const edit of edits) {
+    const find = edit.find.replace(/\r?\n/g, newline);
+    const replace = edit.replace.replace(/\r?\n/g, newline);
+    const at = text.indexOf(find);
+    if (at === -1 || (!find ? text.length : text.indexOf(find, at + 1) !== -1)) {
+      throw new Error('Фрагмент поиска должен встречаться ровно один раз.');
+    }
+    text = text.slice(0, at) + replace + text.slice(at + find.length);
+    if (Buffer.byteLength(text) > maxConfigSize) throw new Error('Размер конфига превышает 1 МБ.');
+  }
+  return text;
+}
+
+async function remote(promise, message) {
+  try { return await promise; }
+  catch { throw new Error(message); }
+}
+
+export function createToolRunner({ servers, sessionFor, propose, allowRead, getMode = () => 'changes', approve }) {
+  return async (name, args, context = {}) => {
+    const tool = agentTools.find(tool => tool.name === name);
+    if (!tool || !valid(tool.inputSchema, args)) throw new Error('Неизвестный инструмент или неверные аргументы.');
+    context.check?.();
+    const mode = getMode();
+    if (mode === 'read' && !tool.annotations.readOnlyHint) throw new Error('Включён режим «Только просмотр».');
+    const visible = servers().filter(item => context.serverId === undefined || item.id === context.serverId);
+    const target = visible.find(item => item.id === args.serverId);
+    const list = name === 'list_servers';
+    const sensitive = name === 'read_config' || name === 'read_logs';
+    if (!list && !target) throw new Error('Сервер недоступен для этого запроса.');
+    const session = list ? undefined : sessionFor(args.serverId);
+    const check = () => {
+      context.check?.();
+      if (mode !== getMode()) throw new Error('Режим разрешений изменился. Повторите запрос.');
+      if (!list && session !== sessionFor(args.serverId)) throw new Error('Подключение изменилось. Повторите запрос.');
+    };
+    if (mode === 'ask' && !sensitive && !await approve(context, name, [target?.label, args.serviceId, args.action].filter(Boolean).join(' · '))) {
+      throw new Error('Вызов инструмента отклонён оператором.');
+    }
+    check();
+    if (list) return visible;
+    const result = await (async () => {
+      if (name === 'firewall_status') {
+        const { available, active, status, rules, excluded, suggestions } = await remote(firewall(session, 'status'), 'Не удалось прочитать состояние UFW.');
+        return { available, active, status: status.slice(0, 16000), rules: rules.slice(0, 100), excluded, suggestions };
+      }
+      if (name === 'xvei_status' || name === 'propose_xvei_action') {
+        const xvei = await remote(xveiCapabilities(session), 'Не удалось прочитать возможности XVEI.');
+        if (name === 'xvei_status') {
+          const vpn = xvei?.vpn ? await remote(runXvei(session, 'vpn-summary'), 'Не удалось прочитать состояние VPN.') : [];
+          return { xvei, vpn };
+        }
+        if (!xvei) throw new Error('Совместимый XVEI не обнаружен.');
+        const { action, form } = args;
+        if (Object.keys(form).some(key => !xveiFields[action].includes(key))) throw new Error('В форме есть лишние поля.');
+        if (Object.hasOwn(vpnActions, action)) {
+          if (!xvei.vpn || (action === 'route' && !xvei.vpnRouting)) throw new Error('Операция VPN недоступна.');
+          if (form.email && form.kind !== 'wireguard-wss') throw new Error('Email доступен для WireGuard over WSS.');
+          vpnArgs(action, form);
+        } else {
+          if (!xvei.inbound || (form.kind === 'vless-xdns' && !xvei.xdns)) throw new Error('Операция подключения недоступна.');
+          if (action === 'add-inbound') {
+            if (['vless-tls', 'vless-xhttp-tls', 'naive'].includes(form.kind) && !xvei.domain) throw new Error('Сначала задайте домен в XVEI.');
+            inboundArgs(form);
+          } else if (action === 'inbound-mode') {
+            if (!form.mode || !Object.values(xvei.existing || {}).some(item => item.tag === form.tag)) throw new Error('Режим недоступен.');
+          } else if (!form.tag || !Object.hasOwn(xvei.owned || {}, form.tag)) throw new Error('Подключение не принадлежит XVEI.');
+        }
+        check();
+        return propose(args.serverId, { kind: 'xvei', action, form });
+      }
+      const found = await remote(discover(session), 'Не удалось получить список служб.');
+      if (name === 'list_services') return found.map(({ id, name, kind, runtime, state, file, format, readOnly, external, reason }) =>
+        ({ id, name, kind, runtime, state, file, format, readOnly, external, reason }));
+      const info = found.find(item => item.id === args.serviceId);
+      if (!info) throw new Error('Служба не найдена. Обновите список через list_services.');
+      if (name === 'propose_service_action') {
+        if (info.external) throw new Error('Служба управляется внешним инструментом.');
+        check();
+        return propose(args.serverId, { kind: 'service', serviceId: info.id, action: args.action });
+      }
+      if (name === 'read_logs' || name === 'read_config') {
+        if (name === 'read_config' && !info.file) throw new Error('У службы нет обнаруженного файла конфигурации.');
+        check();
+        if (!await allowRead(context, args.serverId, name === 'read_config' ? info.file : info.name + ' · журнал', mode)) {
+          throw new Error('Чтение не разрешено оператором.');
+        }
+        check();
+        if (name === 'read_logs') {
+          const log = await remote(serviceLogs(session, info), 'Не удалось прочитать журнал.');
+          return { text: log.slice(-16000), truncated: log.length > 16000 };
+        }
+        const { text, hash } = await remote(remoteConfig(session, info), 'Не удалось прочитать конфиг.');
+        return { file: info.file, format: info.format, readOnly: info.readOnly, text, baseHash: hash };
+      }
+      if (info.readOnly || !info.file) throw new Error('Файл недоступен для редактирования через панель.');
+      const current = await remote(remoteConfig(session, info), 'Не удалось прочитать конфиг.');
+      if (current.hash !== args.baseHash) throw new Error('Конфиг изменился. Получите актуальную версию.');
+      const text = editConfig(current.text, args.edits);
+      if (text === current.text) throw new Error('Черновик совпадает с текущим файлом.');
+      try { inspectConfig(info.format, text); }
+      catch { throw new Error('Черновик не соответствует формату конфига. Проверьте синтаксис.'); }
+      check();
+      return propose(args.serverId, { kind: 'config', serviceId: info.id, file: info.file, text, baseHash: current.hash });
+    })();
+    check();
+    return result;
+  };
+}

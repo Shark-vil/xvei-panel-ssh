@@ -11,6 +11,7 @@ import { firewall } from './ufw.mjs';
 import { geoAssets } from './geo-assets.mjs';
 import { regexpErrors } from './xray-regexp.mjs';
 import { listSocksEndpoints, runSocksTest } from './socks.mjs';
+import { setupAgent } from './agent.mjs';
 
 const indexPath = fileURLToPath(new URL('../dist/index.html', import.meta.url));
 const indexUrl = pathToFileURL(indexPath).href;
@@ -69,6 +70,12 @@ function handle(channel, action) {
     }
   });
 }
+
+const openAgent = setupAgent({
+  handle, emit, getWindow: () => window, sessionFor: requireSession,
+  servers: () => [...sessions.keys()].map(id => ({ id, label: findProfile(id).label })),
+  canStore: () => vaultState().available
+});
 
 function pinProof(id, profile, fingerprint) {
   return createHash('sha256').update(JSON.stringify([id, profile.host, profile.port, fingerprint])).digest('hex');
@@ -255,6 +262,7 @@ if (!app.requestSingleInstanceLock()) {
   app.on('second-instance', () => window?.focus());
   app.whenReady().then(async () => {
     await openVault();
+    await openAgent();
     createWindow();
     app.on('activate', () => { if (!window) createWindow(); });
   });

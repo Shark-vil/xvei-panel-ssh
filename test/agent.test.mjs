@@ -1,0 +1,146 @@
+import assert from 'node:assert/strict';
+import { EventEmitter } from 'node:events';
+import { get } from 'node:http';
+import test from 'node:test';
+import { agentSettings, runAgent } from '../app/agent-api.mjs';
+import { startMcp } from '../app/agent-mcp.mjs';
+import { createToolRunner, editConfig } from '../app/agent-tools.mjs';
+
+test('agent settings keep credentials scoped to an API endpoint', () => {
+  const settings = agentSettings({ enabled: true, baseUrl: 'http://127.0.0.1:8000/v1/chat/completions/',
+    model: 'test', apiKey: 'key', proxy: 'socks5://127.0.0.1:1080/' });
+  assert.equal(settings.baseUrl, 'http://127.0.0.1:8000/v1');
+  assert.equal(settings.proxy, 'socks5://127.0.0.1:1080');
+  assert.equal(settings.permissionMode, 'changes');
+  assert.equal(agentSettings({ ...settings, permissionMode: 'unknown' }).permissionMode, 'read');
+  assert.equal(agentSettings({ ...settings, apiKey: '' }, settings).apiKey, 'key');
+  assert.equal(agentSettings({ ...settings, apiKey: '', baseUrl: 'https://other.example/v1' }, settings).apiKey, '');
+  assert.throws(() => agentSettings({ ...settings, baseUrl: 'file:///local/v1' }));
+  assert.throws(() => agentSettings({ ...settings, proxy: 'socks5://user:pass@127.0.0.1:1080' }));
+});
+
+test('permission mode blocks change tools and can require one-time consent for reads', async () => {
+  let mode = 'read';
+  let approvals = 0;
+  const servers = [{ id: 'one', label: 'Test' }];
+  const run = createToolRunner({
+    servers: () => servers,
+    sessionFor: () => assert.fail('disallowed changes must not reach SSH'),
+    getMode: () => mode,
+    approve: async () => ++approvals === 2
+  });
+  const propose = { serverId: 'one', serviceId: 'unit:xray.service', action: 'restart' };
+  await assert.rejects(run('propose_service_action', propose), /Только просмотр/);
+  assert.deepEqual(await run('list_servers', {}), servers);
+  mode = 'ask';
+  await assert.rejects(run('list_servers', {}), /отклонён/);
+  assert.deepEqual(await run('list_servers', {}), servers);
+  mode = 'changes';
+  assert.deepEqual(await run('list_servers', {}), servers);
+  assert.equal(approvals, 2);
+  mode = 'ask';
+  const pending = createToolRunner({
+    servers: () => servers, getMode: () => mode,
+    approve: async () => { mode = 'read'; return true; }
+  });
+  await assert.rejects(pending('list_servers', {}), /Режим разрешений изменился/);
+});
+
+test('agent edits use exact matches and preserve CRLF', () => {
+  assert.equal(editConfig('foo\r\nbar\r\n', [{ find: 'foo\nbar', replace: 'foo\nbaz' }]), 'foo\r\nbaz\r\n');
+  assert.throws(() => editConfig('aaa', [{ find: 'aa', replace: 'b' }]), /ровно один/);
+  assert.throws(() => editConfig('foo', [{ find: 'foobar', replace: 'bar' }]), /ровно один/);
+});
+
+test('config tools use the connected and discovered service and emit a draft without writing SSH', async () => {
+  const serviceId = 'unit:xray.service';
+  const serverId = 'one';
+  const base = '{"port": 80}';
+  const file = '/etc/xray/config.json';
+  let reads = 0;
+  const session = { client: { exec(command, callback) {
+    let output = '';
+    if (command.includes("'panel' 'read' 'systemd' 'xray.service' '" + file + "'")) {
+      reads++;
+      output = base;
+    } else if (command.includes('systemctl show')) {
+      output = 'Id=xray.service\nLoadState=loaded\nActiveState=active\nExecStart={ path=/usr/bin/xray ; argv[]=/usr/bin/xray -config ' + file + ' ; }';
+    } else {
+      assert.match(command, /systemctl list-units|for name in hysteria2|docker inspect/);
+    }
+    const channel = new EventEmitter();
+    channel.stderr = new EventEmitter();
+    channel.stderr.setEncoding = () => {};
+    channel.end = () => {
+      if (output) channel.emit('data', Buffer.from(output));
+      channel.emit('close', 0);
+    };
+    callback(null, channel);
+  } } };
+  const proposals = [];
+  const run = createToolRunner({
+    servers: () => [{ id: serverId, label: 'Test' }, { id: 'two', label: 'Other' }],
+    sessionFor: id => { assert.equal(id, serverId); return session; },
+    allowRead: context => context.allowData,
+    propose: (id, draft) => { proposals.push(draft); return { id }; }
+  });
+  const args = { serverId, serviceId };
+  assert.deepEqual(await run('list_servers', {}, { serverId }), [{ id: serverId, label: 'Test' }]);
+  await assert.rejects(run('read_config', args, { serverId: 'two', allowData: true }), /Сервер недоступен/);
+  await assert.rejects(run('read_config', { ...args, file: '/etc/shadow' }, { serverId, allowData: true }), /неверные аргументы/);
+  await assert.rejects(run('read_config', args, { serverId, allowData: false }), /не разрешено/);
+  assert.equal(reads, 0);
+  const { baseHash, text } = await run('read_config', args, { serverId, allowData: true });
+  assert.equal(text, base);
+  const edits = [{ find: '"port": 80', replace: '"port": 81' }];
+  await assert.rejects(run('propose_config_edit', { ...args, baseHash: '0'.repeat(64), edits }), /Конфиг изменился/);
+  assert.deepEqual(await run('propose_config_edit', { ...args, baseHash, edits }), { id: serverId });
+  assert.deepEqual(proposals, [{ kind: 'config', serviceId, file, baseHash, text: '{"port": 81}' }]);
+});
+
+test('MCP authenticates, publishes the guide and executes only catalog tools', async t => {
+  const run = createToolRunner({ servers: () => [{ id: 'one', label: 'Test' }] });
+  const mcp = await startMcp(run, '1.0.0');
+  t.after(() => mcp.close());
+  const authorization = 'Bearer ' + mcp.token;
+  const request = (method, params, headers = { authorization }, id = 1) => fetch(mcp.url, {
+    method: 'POST', headers: { 'Content-Type': 'application/json', Accept: 'application/json, text/event-stream', ...headers },
+    body: JSON.stringify({ jsonrpc: '2.0', id: id === null ? undefined : id, method, params })
+  });
+  assert.equal((await request('tools/list', {}, {})).status, 401);
+  assert.equal((await request('tools/list', {}, { authorization, origin: 'https://other.example' })).status, 403);
+  const badHost = await new Promise((resolve, reject) => {
+    get(mcp.url, { headers: { authorization, host: 'other.example' } }, response => {
+      response.resume();
+      resolve(response.statusCode);
+    }).on('error', reject);
+  });
+  assert.equal(badHost, 403);
+  const result = async (method, params) => (await (await request(method, params)).json()).result;
+  assert.equal((await result('initialize', { protocolVersion: '2025-11-25' })).protocolVersion, '2025-11-25');
+  assert.equal((await request('notifications/initialized', {}, { authorization }, null)).status, 202);
+  assert.match((await result('resources/read', { uri: 'xvei-panel://guide' })).contents[0].text, /XVEI Panel SSH/);
+  assert.match((await result('prompts/get', { name: 'xvei-panel-operator' })).messages[0].content.text, /propose_config_edit/);
+  assert.ok((await result('tools/list')).tools.some(tool => tool.name === 'propose_config_edit'));
+  assert.equal(JSON.parse((await result('tools/call', { name: 'list_servers' })).content[0].text)[0].id, 'one');
+  assert.equal((await result('tools/call', { name: 'shell', arguments: {} })).isError, true);
+});
+
+test('Chat Completions sends tool outputs back to the model on the chosen server', async () => {
+  const run = createToolRunner({ servers: () => [{ id: 'one' }, { id: 'two' }] });
+  const requests = [];
+  const fetch = async (url, options) => {
+    assert.equal(url, 'http://localhost:8000/v1/chat/completions');
+    assert.equal(options.headers.Authorization, 'Bearer test');
+    requests.push(JSON.parse(options.body));
+    const message = requests.length === 1 ? { tool_calls: [
+      { type: 'function', id: 'call', function: { name: 'list_servers', arguments: '{}' } }
+    ] } : { content: 'Готово' };
+    return Response.json({ choices: [{ message }] });
+  };
+  const settings = agentSettings({ baseUrl: 'http://localhost:8000/v1', apiKey: 'test', model: 'test' });
+  assert.equal(await runAgent({ settings, fetch, run, request: { message: 'Назови сервер', history: [] },
+    context: { serverId: 'two', check() {} } }), 'Готово');
+  assert.deepEqual(requests[1].messages.at(-1), { role: 'tool', tool_call_id: 'call', content: '[{"id":"two"}]' });
+  assert.ok(requests[0].tools.some(tool => tool.function.name === 'propose_config_edit'));
+});
