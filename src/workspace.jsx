@@ -1,4 +1,4 @@
-import React, { lazy, Suspense, useEffect, useMemo, useRef, useState } from 'react';
+import React, { lazy, Suspense, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import { Activity, ArrowRight, BookOpen, Cable, Check, ChevronRight, CircleEllipsis, Clock3, FileCode2,
   GitCompareArrows, LoaderCircle, Lock, Network, Play, Plus, RefreshCw, RotateCcw, Save, Server, Square, SquareTerminal, Waves } from 'lucide-react';
 import { diffLines } from 'diff';
@@ -7,6 +7,8 @@ import { Modal } from './dialogs.jsx';
 import { XrayForms } from './xray-forms.jsx';
 import { XveiManagement } from './xvei-management.jsx';
 import { Firewall } from './firewall.jsx';
+import { ShortcutContext } from './shortcut-context.jsx';
+import { shortcutFromEvent } from './shortcuts.mjs';
 
 const api = window.panel;
 const Editor = lazy(() => import('./editor.jsx').then(module => ({ default: module.Editor })));
@@ -94,7 +96,7 @@ export function Workspace({ profile, dark, report, visible, connected, markDirty
     {services.filter(service => visited.includes(service.id)).map(service =>
       <div key={service.id} hidden={screen !== service.id}>
         <Service profileId={profile.id} service={service} dark={dark} report={report} refresh={refresh} markDirty={recordDraft} revision={revision}
-          owned={capabilities?.owned} openXvei={capabilities && (() => setScreen('xvei'))} />
+          visible={visible && screen === service.id} owned={capabilities?.owned} openXvei={capabilities && (() => setScreen('xvei'))} />
       </div>)}
     {screen === 'xvei' && <XveiManagement id={profile.id} capabilities={capabilities} problem={xveiError}
       services={services}
@@ -127,7 +129,8 @@ function DiffView({ original, draft }) {
   return <><pre className="diff">{rows.length ? rows : 'Изменений нет'}</pre>{truncated && <p>Показаны первые 2000 изменённых строк.</p>}</>;
 }
 
-function Service({ profileId, service, dark, report, refresh, markDirty, revision, owned, openXvei }) {
+function Service({ profileId, service, dark, report, refresh, markDirty, revision, visible, owned, openXvei }) {
+  const { save: saveShortcut } = useContext(ShortcutContext);
   const operationsOnly = ['amneziawg', 'wireguard-wss', 'warp', 'tor'].includes(service.kind) && !service.file;
   const [tab, setTab] = useState(operationsOnly ? 'log' : 'editor');
   const [base, setBase] = useState(null);
@@ -143,6 +146,8 @@ function Service({ profileId, service, dark, report, refresh, markDirty, revisio
   const Icon = icons[service.kind];
   const dirty = Boolean(base && draft !== base.text);
   const readOnly = service.readOnly;
+  const canApply = !busy && dirty && !readOnly;
+  const configTab = tab === 'editor' || tab === 'forms';
   const isXray = service.kind === 'xray';
   const geo = useMemo(() => {
     if (!isXray || !base) return undefined;
@@ -200,6 +205,22 @@ function Service({ profileId, service, dark, report, refresh, markDirty, revisio
     }
   }
 
+  function requestApply() {
+    if (canApply && validDraft()) setConfirm({ kind: 'apply' });
+  }
+
+  useEffect(() => {
+    if (!visible || !configTab || confirm) return;
+    function handleSave(event) {
+      if (shortcutFromEvent(event) !== saveShortcut || document.querySelector('dialog:modal')) return;
+      event.preventDefault();
+      event.stopPropagation();
+      requestApply();
+    }
+    window.addEventListener('keydown', handleSave, true);
+    return () => window.removeEventListener('keydown', handleSave, true);
+  });
+
   const check = () => {
     if (!validDraft()) return;
     void run(async () => {
@@ -239,14 +260,14 @@ function Service({ profileId, service, dark, report, refresh, markDirty, revisio
       {service.file && <button className={tab === 'backups' ? 'active' : ''} disabled={busy} onClick={() => { setTab('backups'); void listBackups(); }}><Clock3 size={16} />Копии</button>}
       {service.kind === 'xdns' && <button className={tab === 'dns' ? 'active' : ''} onClick={() => setTab('dns')}><Cable size={16} />DNS</button>}
     </nav>
-    {['editor', 'forms'].includes(tab) && <div className="section-toolbar config-toolbar">
+    {configTab && <div className="section-toolbar config-toolbar">
       <code className="file-path" title={service.file}>{service.file || 'Путь к конфигу не определён'}</code>
       <div className="inline">
         {dirty && <span className="draft-tag">Черновик</span>}
         {service.file && <button className="icon-button" disabled={busy} title="Перечитать файл" aria-label="Перечитать файл" onClick={() => dirty ? setConfirm({ kind: 'reload' }) : void load()}>
           {busy ? <LoaderCircle size={16} className="spin" /> : <RefreshCw size={16} />}</button>}
         <button disabled={busy || !base || readOnly} onClick={check}><Check size={16} />Проверить</button>
-        <button className="primary" disabled={busy || !dirty || readOnly} onClick={() => { if (validDraft()) setConfirm({ kind: 'apply' }); }}><Save size={16} />Применить</button>
+        <button className="primary" disabled={!canApply} title={saveShortcut} aria-keyshortcuts={saveShortcut} onClick={requestApply}><Save size={16} />Применить</button>
       </div>
     </div>}
     {tab === 'editor' && (base

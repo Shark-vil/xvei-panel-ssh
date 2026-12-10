@@ -65,7 +65,7 @@ export function Editor({ value, format, dark, readOnly, onChange, report, xray, 
         const key = shortcutFromEvent(event);
         if (!key) return false;
         const action = Object.keys(bindings.current).find(id => bindings.current[id] === key);
-        if (!action) return false;
+        if (!action || action === 'save') return false;
         if (action === 'search') openSearchPanel(editor);
         else if (!editor.state.readOnly && action === 'comment') lineComment(editor);
         else if (!editor.state.readOnly && action === 'uncomment') lineUncomment(editor);

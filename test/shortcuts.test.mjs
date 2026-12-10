@@ -14,3 +14,12 @@ test('restores saved bindings and falls back on invalid or conflicting settings'
   assert.deepEqual(readShortcuts('{"comment":"Ctrl+F"}'), defaultShortcuts);
   assert.deepEqual(readShortcuts('invalid'), defaultShortcuts);
 });
+
+test('adds the save shortcut to existing settings and retains custom bindings', () => {
+  assert.equal(shortcutFromEvent({ key: 'ы', code: 'KeyS', ctrlKey: true }), defaultShortcuts.save);
+  assert.equal(readShortcuts('{"comment":"Alt+G"}').save, 'Ctrl+S');
+  assert.equal(readShortcuts('{"save":"Alt+W"}').save, 'Alt+W');
+  assert.deepEqual(readShortcuts('{"comment":"Ctrl+S"}'), {
+    ...defaultShortcuts, comment: 'Ctrl+S', save: 'Ctrl+Shift+S'
+  });
+});
