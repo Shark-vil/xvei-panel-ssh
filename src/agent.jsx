@@ -1,7 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { Modal } from './dialogs.jsx';
 import Markdown from 'react-markdown';
-import { Send, Minus, Plus, ChevronRight } from 'lucide-react';
+import { Send, Minus, Plus, ChevronRight, Trash2 } from 'lucide-react';
 
 const api = window.panel;
 const toolLabels = { list_servers: 'Список серверов', list_services: 'Поиск служб', read_config: 'Чтение конфигурации',
@@ -88,10 +88,14 @@ export function AgentChat({ servers, initialServer, settings, proposals, close, 
   const [error, setError] = useState('');
   const log = useRef(null);
   const [progress, setProgress] = useState([]);
+  const progressRef = useRef([]);
+  const [confirmClear, setConfirmClear] = useState(false);
   const [started, setStarted] = useState(0);
   const [now, setNow] = useState(Date.now());
-  useEffect(() => api.onAgentProgress(update => setProgress(previous =>
-    [...previous, { ...update, time: Date.now() }].slice(-60))), []);
+  useEffect(() => api.onAgentProgress(update => {
+    progressRef.current = [...progressRef.current, { ...update, time: Date.now() }].slice(-60);
+    setProgress(progressRef.current);
+  }), []);
   useEffect(() => {
     if (!pending) return;
     const timer = setInterval(() => setNow(Date.now()), 1000);
@@ -108,11 +112,12 @@ export function AgentChat({ servers, initialServer, settings, proposals, close, 
     setPending(text);
     setStarted(Date.now());
     setNow(Date.now());
-    setProgress([{ phase: 'prepare', time: Date.now() }]);
+    progressRef.current = [{ phase: 'prepare', time: Date.now() }];
+    setProgress(progressRef.current);
     setError('');
     try {
-      const answer = await api.agentChat({ serverId, message: text, history: history.slice(-12) });
-      setHistory(previous => [...previous, { role: 'user', content: text }, { role: 'assistant', content: answer }].slice(-24));
+      const answer = await api.agentChat({ serverId, message: text, history: history.slice(-12).map(({ role, content }) => ({ role, content })) });
+      setHistory(previous => [...previous, { role: 'user', content: text }, { role: 'assistant', content: answer, progress: progressRef.current }].slice(-24));
     } catch (problem) { setError(problem.message); setMessage(text); }
     finally { setPending(''); }
   }
@@ -125,6 +130,7 @@ export function AgentChat({ servers, initialServer, settings, proposals, close, 
       onPointerMove={event => { if (event.currentTarget.hasPointerCapture(event.pointerId)) resize(innerWidth - event.clientX); }}
       onPointerUp={event => event.currentTarget.releasePointerCapture(event.pointerId)} />
     <header className="dialog-head"><h2>AI агент</h2><div className="inline">
+      <button type="button" className="icon-button" aria-label="Очистить чат" title="Очистить чат" disabled={Boolean(pending) || !history.length} onClick={() => setConfirmClear(true)}><Trash2 size={16} /></button>
       <button type="button" className="icon-button" aria-label="Уменьшить текст" onClick={() => setScale(value => { const next = Math.max(80, value - 10); localStorage.setItem('agentScale', next); return next; })}><Minus size={16} /></button>
       <button type="button" className="icon-button" aria-label="Увеличить текст" onClick={() => setScale(value => { const next = Math.min(150, value + 10); localStorage.setItem('agentScale', next); return next; })}><Plus size={16} /></button>
       <button type="button" className="icon-button" aria-label="Свернуть агента" onClick={close}><ChevronRight size={18} /></button>
@@ -140,24 +146,34 @@ export function AgentChat({ servers, initialServer, settings, proposals, close, 
       <details className="agent-context"><summary>{servers.find(server => server.id === serverId)?.label || 'Справка по панели'}</summary>
         <small>{permissionModes[settings.permissionMode][0]} · Передача данных: {settings.allowData ? 'разрешена' : 'отключена'}</small></details>
       {(history.length > 0 || pending) && <div className="agent-log" role="log" ref={log}>
-        {[...history, ...(pending ? [{ role: 'user', content: pending }] : [])].map(({ role, content }, index) =>
-          <div className={'agent-message ' + role} key={index}><strong>{role === 'assistant' ? 'Агент' : 'Вы'}</strong>
+        {[...history, ...(pending ? [{ role: 'user', content: pending }] : [])].map(({ role, content, progress: trace }, index) =>
+          <div className={'agent-message ' + role} key={index}>{role === 'assistant' && trace?.length > 0 && <RequestProgress items={trace} />}<strong>{role === 'assistant' ? 'Агент' : 'Вы'}</strong>
             {role === 'assistant' ? <Markdown skipHtml components={{ img: () => null, a: ({ children }) => <span>{children}</span> }}>{content}</Markdown> : <p>{content}</p>}</div>)}
       </div>}
       {pending && <p role="status">{progressLabel(progress.at(-1) || { phase: 'request', step: 1 })} · {Math.max(0, Math.floor((now - started) / 1000))} с
         {progress.at(-1)?.phase !== 'approval' && now - (progress.at(-1)?.time || started) >= 15000 && ' · Новых событий пока нет; запрос ожидает API или сервер.'}</p>}
-      {progress.length > 0 && <details><summary>Ход запроса ({progress.length})</summary><ol className="agent-progress">
-        {progress.map((item, index) => <li key={index}>{new Date(item.time).toLocaleTimeString()} · {progressLabel(item)}{item.detail && <pre>{item.detail}</pre>}</li>)}
-      </ol></details>}
+      {pending && <RequestProgress items={progress} />}
       <label className="agent-composer"><textarea aria-label="Сообщение агенту" rows={2} maxLength={16000} value={message} onChange={event => setMessage(event.target.value)}
         onKeyDown={event => { if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) { event.preventDefault(); void send(event); } }}
-        disabled={Boolean(pending) || disconnected} placeholder="Сообщение…" /></label>
+        disabled={Boolean(pending) || disconnected} placeholder="Сообщение…" />
+        {!pending && <button className="primary icon-button agent-send" aria-label="Отправить" title="Enter — отправить; Shift+Enter — новая строка" disabled={!message.trim() || disconnected}><Send size={18} /></button>}
+      </label>
       {error && <p className="banner error" role="alert">{error}</p>}
       <div className="dialog-actions">
         {count > 0 && !disconnected && <button className="push" type="button" onClick={() => openServer(serverId)}>К предложениям ({count})</button>}
-        {pending ? <button type="button" onClick={() => api.cancelAgent().catch(problem => setError(problem.message))}>Отменить запрос</button> :
-          <button className="primary icon-button" aria-label="Отправить" title="Enter — отправить; Shift+Enter — новая строка" disabled={!message.trim() || disconnected}><Send size={18} /></button>}
+        {pending ? <button type="button" onClick={() => api.cancelAgent().catch(problem => setError(problem.message))}>Отменить запрос</button> : null}
       </div>
     </form>
+    {confirmClear && <Modal title="Очистить чат" onClose={() => setConfirmClear(false)}>
+      <p>Удалить переписку и ход запросов? Настройки и предложения агента сохранятся.</p>
+      <div className="dialog-actions"><button onClick={() => setConfirmClear(false)}>Отмена</button>
+        <button className="danger" onClick={() => { setHistory([]); setProgress([]); progressRef.current = []; setError(''); setConfirmClear(false); }}>Очистить</button></div>
+    </Modal>}
   </aside>;
+}
+
+function RequestProgress({ items }) {
+  return <details className="message-progress"><summary>Ход запроса ({items.length})</summary><ol className="agent-progress">
+    {items.map((item, index) => <li key={index}>{new Date(item.time).toLocaleTimeString()} · {progressLabel(item)}{item.detail && <pre>{item.detail}</pre>}</li>)}
+  </ol></details>;
 }

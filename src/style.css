@@ -284,3 +284,11 @@ dialog::backdrop { background: #11192f70; }
 .agent-sidebar .agent-composer textarea { min-height: 56px; max-height: 160px; resize: vertical; font-weight: 400; }
 .agent-sidebar .dialog-actions { margin-top: 0; flex: none; }
 .agent-sidebar .agent-log { flex: 1 1 0; align-content: start; }
+.agent-sidebar .agent-message.user { background: color-mix(in srgb, var(--accent) 7%, var(--panel)); border-color: color-mix(in srgb, var(--accent) 18%, var(--border)); }
+.agent-sidebar .agent-message.assistant { background: var(--panel); }
+.message-progress { color: var(--muted); font-size: .85em; margin-bottom: 8px; }
+.message-progress summary { cursor: pointer; }
+.agent-sidebar .agent-composer { position: relative; }
+.agent-sidebar .agent-composer textarea { padding-right: 48px; resize: none; }
+.agent-sidebar .agent-send { position: absolute; right: 8px; bottom: 8px; color: var(--accent); }
+.agent-sidebar .dialog-actions:empty { display: none; }
