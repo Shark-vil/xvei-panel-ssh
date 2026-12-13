@@ -49,6 +49,8 @@ The panel finds the absolute path to a single config file in the service launch 
 
 ## XVEI integration and updates
 
+For VLESS over TCP with REALITY and Vision, use **REALITY + Vision** in the Xray forms or select **VLESS TCP + REALITY + Vision** in XVEI. Managed creation requires `vless-tcp-reality` in the installed server's `xvei help`. Existing XHTTP profiles keep their transport. The target site supplies the SNI. Verify the public server address in the link, particularly behind NAT. Clients can see this address. Use **Users** to export just one user's credentials on servers supporting `xvei client link`.
+
 The Settings dialog shows the installed version. The panel checks the latest stable GitHub release at startup and every six hours; the check can be disabled or run manually, and the download button opens the release page.
 
 The **Installation / XVEI** tab can install XVEI and its dependencies on a fresh server. Then choose a protocol and fill in its settings. TLS connections accept the domain and certificate email in the same form. The firewall checkbox authorizes additive allow rules in an active firewall; it does not enable a firewall or change SSH access. Changes run through XVEI's own commands and apply immediately, after local drafts on that server are applied or reset. Refreshing the overview re-reads open configs without unsaved edits. These setup features require an XVEI version with `init` and `add-inbound --domain --email` support.

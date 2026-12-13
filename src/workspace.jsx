@@ -136,7 +136,7 @@ export function Workspace({ profile, dark, report, visible, connected, markDirty
     </div>
     {services.filter(service => visited.includes(service.id)).map(service =>
       <div key={service.id} hidden={screen !== service.id}>
-        <Service profileId={profile.id} service={service} dark={dark} report={report} refresh={refresh} markDirty={recordDraft} revision={revision}
+        <Service profileId={profile.id} serverHost={profile.host} service={service} dark={dark} report={report} refresh={refresh} markDirty={recordDraft} revision={revision}
           serverLabel={profile.label} proposal={proposal?.serviceId === service.id ? proposal : null} dismissProposal={dismissProposal}
           visible={visible && screen === service.id} owned={capabilities?.owned} openXvei={capabilities && ((action, form) => { setXveiRequest(action ? { action, form } : null); setScreen('xvei'); })} />
       </div>)}
@@ -172,7 +172,7 @@ function DiffView({ original, draft, prepared }) {
   return <><pre className="diff">{rows.length ? rows : 'Изменений нет'}</pre>{truncated && <p>Показаны первые 2000 изменённых строк.</p>}</>;
 }
 
-function Service({ profileId, serverLabel, service, dark, report, refresh, markDirty, revision, visible, owned, openXvei, proposal, dismissProposal }) {
+function Service({ profileId, serverHost, serverLabel, service, dark, report, refresh, markDirty, revision, visible, owned, openXvei, proposal, dismissProposal }) {
   const { save: saveShortcut } = useContext(ShortcutContext);
   const operationsOnly = ['amneziawg', 'wireguard-wss', 'warp', 'tor'].includes(service.kind) && !service.file;
   const [tab, setTab] = useState(operationsOnly ? 'log' : 'editor');
@@ -372,7 +372,7 @@ function Service({ profileId, serverLabel, service, dark, report, refresh, markD
       </Suspense>
       : <div className="blank compact"><FileCode2 size={28} /><p>{busy ? 'Чтение файла…' : 'Конфигурация недоступна'}</p></div>)}
     {tab === 'forms' && base && <XrayForms text={draft} update={setDraft} disabled={readOnly || busy} report={report}
-      owned={owned} dark={dark} geo={geo} />}
+      owned={owned} dark={dark} geo={geo} serverHost={serverHost} />}
     {tab === 'log' && <>
       <div className="section-toolbar"><h3>Последние записи</h3><button disabled={busy} onClick={() => void loadLogs()}><RefreshCw size={15} />Обновить</button></div>
       <pre className="output">{logs || (busy ? 'Загрузка…' : 'Журнал пуст')}</pre>

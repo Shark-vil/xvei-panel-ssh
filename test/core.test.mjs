@@ -10,6 +10,15 @@ import { connect, checked } from '../app/ssh.mjs';
 import { checkLatest, newerVersion, updatePage } from '../app/updates.mjs';
 import { inboundArgs, vpnArgs } from '../app/xvei.mjs';
 
+test('REALITY requires a site and a valid port, independent of the public listener', () => {
+  for (const kind of ['vless-tcp-reality', 'vless-xhttp-reality']) {
+    const form = { kind, port: '8443', dest: 'site.example.org' };
+    assert.deepEqual(inboundArgs(form), ['add-inbound', kind, '--port', '8443', '--dest', 'site.example.org:443']);
+    for (const dest of ['', 'https://site.example.org', 'site.example.org/path', '127.0.0.1', 'site.example.org:0', 'site.example.org:65536'])
+      assert.throws(() => inboundArgs({ ...form, dest }), /HTTPS/);
+  }
+});
+
 test('update check compares stable GitHub tags numerically and ignores drafts', async () => {
   assert.equal(newerVersion('v0.10.0', '0.2.0'), true);
   assert.equal(newerVersion('v0.2.0', '0.2.0'), false);

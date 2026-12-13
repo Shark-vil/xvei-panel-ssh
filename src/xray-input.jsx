@@ -1,5 +1,21 @@
 import React, { useEffect, useId, useRef, useState } from 'react';
 import { suggestXrayValues, xrayPattern, xrayValues } from './xray-assist.mjs';
+import { realityTarget } from '../app/reality.mjs';
+
+export function RealityTarget({ value, onChange }) {
+  const id = useId();
+  let host, error;
+  if (value) {
+    try { host = realityTarget(value).host; }
+    catch (e) { error = e.message; }
+  }
+  return <label>Сайт для REALITY (SNI)
+    <input required value={value} onChange={onChange} placeholder="www.example.org или www.example.org:443"
+      aria-invalid={Boolean(error)} aria-describedby={id} />
+    <small id={id} role="status" className={error ? 'xray-regexp-error' : ''}>{error ||
+      (host ? 'SNI — ' + host + '. ' : '') + 'Выберите внешний сайт с TLS 1.3 и HTTP/2. Клиент подключается к адресу вашего сервера и видит его. Ключи и Short ID создаются автоматически.'}</small>
+  </label>;
+}
 
 export function XrayInput({ label, path, data, geo, value, onChange, multiline, required, password, placeholder }) {
   const id = useId();

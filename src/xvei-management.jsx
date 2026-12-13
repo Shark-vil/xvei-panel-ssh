@@ -2,15 +2,18 @@ import React, { useEffect, useState } from 'react';
 import { Cable, Copy, Plus, RefreshCw, Shield, Trash2 } from 'lucide-react';
 import { Modal } from './dialogs.jsx';
 import { QrCode } from './qr-code.jsx';
+import { RealityTarget } from './xray-input.jsx';
+import { realityLinks } from './xray-links.mjs';
 
 const api = window.panel;
 const inbounds = {
-  'vless-tls': 'VLESS TLS', 'vless-ws': 'VLESS WebSocket', 'vless-xhttp-reality': 'VLESS XHTTP REALITY',
+  'vless-tcp-reality': 'VLESS TCP + REALITY + Vision',
+  'vless-tls': 'VLESS TCP + TLS + Vision', 'vless-ws': 'VLESS WebSocket', 'vless-xhttp-reality': 'VLESS XHTTP + REALITY (без Vision)',
   'vless-xhttp-tls': 'VLESS XHTTP TLS', 'trojan-tcp': 'Trojan TCP', 'trojan-ws': 'Trojan WebSocket',
   'vmess-ws': 'VMess WebSocket', shadowsocks: 'Shadowsocks', hysteria2: 'Hysteria 2', naive: 'NaïveProxy',
   turnable: 'Turnable', 'vless-xdns': 'XDNS'
 };
-const ports = { 'vless-xhttp-reality': 8443, shadowsocks: 5465, hysteria2: 443, naive: 8443, turnable: 56000 };
+const ports = { 'vless-tcp-reality': 443, 'vless-xhttp-reality': 8443, shadowsocks: 5465, hysteria2: 443, naive: 8443, turnable: 56000 };
 const ciphers = ['2022-blake3-aes-128-gcm', '2022-blake3-aes-256-gcm', '2022-blake3-chacha20-poly1305',
   'aes-128-gcm', 'aes-256-gcm', 'chacha20-ietf-poly1305'];
 const vpnNames = { amneziawg: 'AmneziaWG', 'wireguard-wss': 'WireGuard over WSS' };
@@ -22,7 +25,7 @@ const titles = { install: 'Установить XVEI', apply: 'Применит�
   monitor: 'Мониторинг XVEI', 'monitor-init': 'Создать настройки мониторинга',
   'check-updates': 'Проверка обновлений XVEI', 'update-proxy': 'Обновление службы', route: 'Исходящий маршрут VPN',
   'client-add': 'Добавить пользователя', 'client-remove': 'Удалить пользователя', 'remove-proxy': 'Удалить исходящее подключение' };
-const reads = ['config', 'link', 'command', 'inbound-links', 'check-updates'];
+const reads = ['config', 'link', 'command', 'inbound-links', 'client-link', 'check-updates'];
 const withOutput = [...reads, 'monitor', 'monitor-init', 'update-proxy', 'install', 'apply', 'update-xvei'];
 
 export function XveiManagement({ id, capabilities, problem, services, request, hasDraft, onMutation, onBusy, report, serverLabel, proposal, dismissProposal }) {
@@ -84,7 +87,8 @@ export function XveiManagement({ id, capabilities, problem, services, request, h
     try {
       const result = await api.xveiAction(id, dialog, form);
       if (proposalId) dismissProposal(proposalId);
-      if (withOutput.includes(dialog)) setOutput(result.trim() || 'Операция завершена.');
+      if (realityExport) setOutput(realityLinks(result.trim(), form.tag, form.host));
+      else if (withOutput.includes(dialog)) setOutput(result.trim() || 'Операция завершена.');
       else setDialog(null);
       if (!readOnly) {
         await onMutation();
@@ -100,6 +104,7 @@ export function XveiManagement({ id, capabilities, problem, services, request, h
 
   const inbound = dialog === 'add-inbound';
   const kind = form.kind;
+  const realityExport = ['client-link', 'inbound-links'].includes(dialog) && capabilities?.owned?.[form.tag]?.endsWith('-reality');
   return <div className="forms">
     {proposal && <div className="inline">
       <button disabled={busy} onClick={() => {
@@ -127,7 +132,8 @@ export function XveiManagement({ id, capabilities, problem, services, request, h
     </section>
     <section className="data-card">
       <div className="section-toolbar"><h3><Cable size={17} />Подключения XVEI</h3>
-        <button disabled={busy || !capabilities.inbound} onClick={() => open('add-inbound', { kind: 'vless-tls', mode: 'xray' })}><Plus size={16} />Добавить подключение</button>
+        <button disabled={busy || !capabilities.inbound} onClick={() => open('add-inbound', capabilities.tcpReality ?
+          { kind: 'vless-tcp-reality', port: 443, mode: 'xray' } : { kind: 'vless-tls', mode: 'xray' })}><Plus size={16} />Добавить подключение</button>
       </div>
       {!capabilities.inbound && <p className="muted">Обновите XVEI для установки подключений из панели.</p>}
       {Object.entries(capabilities.owned || {}).map(([tag, kind]) => {
@@ -135,17 +141,18 @@ export function XveiManagement({ id, capabilities, problem, services, request, h
         return <div className="data-row" key={tag}>
           <span><strong>{tag}</strong><small>{inbounds[kind] || kind}{service?.tag === tag ? ' · ' + service.mode : ''}</small></span>
           {service?.tag === tag && <button disabled={busy} onClick={() => open('inbound-mode', service)}>Изменить режим</button>}
-          <button disabled={busy} onClick={() => open('inbound-links', { tag })}>Ссылки</button>
-          {capabilities.clients && /^(vless-|vmess-|trojan-)/.test(kind) && <button disabled={busy} onClick={() => void loadClients(tag)}>Пользователи</button>}
+          <button disabled={busy} onClick={() => open('inbound-links', { tag })}>Все ссылки</button>
+          {capabilities.clients && kind !== 'vless-xdns' && /^(vless-|vmess-|trojan-)/.test(kind) && <button disabled={busy} onClick={() => void loadClients(tag)}>Пользователи</button>}
           <button disabled={busy} className="icon-button danger-text" aria-label={'Удалить ' + tag} title="Удалить подключение"
             onClick={() => open('remove-inbound', { tag })}><Trash2 size={15} /></button>
         </div>;
       })}
     </section>
-    {clientTag && <section className="data-card"><div className="section-toolbar"><h3>Пользователи · {clientTag}</h3>
+    {clientTag && Object.hasOwn(capabilities.owned || {}, clientTag) && <section className="data-card"><div className="section-toolbar"><h3>Пользователи · {clientTag}</h3>
       <button disabled={busy} onClick={() => open('client-add', { tag: clientTag })}><Plus size={15} />Пользователь</button></div>
+      {!capabilities.clientLink && <p className="muted">Для персональных ссылок и QR-кодов нужна версия XVEI с командой client link.</p>}
       {inboundClients.map((client, index) => <div className="data-row" key={index}><span>{client.name || 'Без имени'}</span>
-        <button disabled={busy} onClick={() => open('inbound-links', { tag: clientTag })}>Ссылки / QR</button>
+        {capabilities.clientLink && client.name && <button disabled={busy} onClick={() => open('client-link', { tag: clientTag, client: client.name })}>Ссылка / QR</button>}
         <button disabled={busy || !client.name} className="danger-text" onClick={() => open('client-remove', { tag: clientTag, client: client.name })}>Удалить</button>
       </div>)}
     </section>}
@@ -180,7 +187,7 @@ export function XveiManagement({ id, capabilities, problem, services, request, h
       </div>)}
     </section>
     </>}
-    {dialog && (!proposalId || proposal?.id === proposalId) && <Modal title={titles[dialog]} wide={Boolean(output)}
+    {dialog && (!proposalId || proposal?.id === proposalId) && <Modal title={dialog === 'client-link' ? 'Ссылка · ' + form.client : titles[dialog]} wide={Boolean(output)}
       onClose={() => { if (!busy) { setDialog(null); setOutput(''); } }}>
       <form className="profile-form" onSubmit={event => {
         if (output) { event.preventDefault(); return; }
@@ -194,13 +201,16 @@ export function XveiManagement({ id, capabilities, problem, services, request, h
           {inbound && <>
             <label>Тип подключения<select value={kind} onChange={event => {
               const next = event.target.value;
-              setForm(previous => ({ ...previous, kind: next, port: ports[next] || '',
-                dest: next === 'vless-xhttp-reality' ? 'www.microsoft.com:443' : '', method: ciphers[0] }));
+              setForm(previous => ({ ...previous, kind: next, port: ports[next] || '', domain: '', email: '',
+                dest: next.endsWith('-reality') && kind.endsWith('-reality') ? previous.dest : '', method: ciphers[0], mode: previous.mode || 'xray' }));
             }}>{Object.entries(inbounds).filter(([id]) => id !== 'vless-xdns' || capabilities.xdns)
-              .map(([id, label]) => <option value={id} key={id}>{label}</option>)}</select></label>
+              .map(([id, label]) => <option value={id} key={id} disabled={id === 'vless-tcp-reality' && !capabilities.tcpReality}>{label}</option>)}</select></label>
+            {!capabilities.tcpReality && <small>Для TCP + REALITY + Vision нужна версия XVEI с поддержкой vless-tcp-reality.</small>}
             <label>Тег<input value={form.tag || ''} onChange={field('tag')} placeholder="По умолчанию XVEI" /></label>
-            {['vless-xhttp-reality', 'turnable'].includes(kind) && <label>{kind === 'turnable' ? 'Ссылка или ID звонка VK' : 'Назначение REALITY'}
-              <input value={form.dest || ''} onChange={field('dest')} required /></label>}
+            {kind.endsWith('-reality') && <RealityTarget value={form.dest || ''} onChange={field('dest')} />}
+            {kind === 'turnable' && <label>Ссылка или ID звонка VK
+              <input value={form.dest || ''} onChange={field('dest')} required placeholder="https://vk.com/call/join/…" />
+              <small>VK видит IP-адрес сервера.</small></label>}
             {kind === 'shadowsocks' && <label>Шифр<select value={form.method} onChange={field('method')}>
               {[...new Set([...ciphers, form.method].filter(Boolean))].map(cipher => <option key={cipher}>{cipher}</option>)}</select></label>}
             {['hysteria2', 'naive', 'turnable'].includes(kind) && modeInput}
@@ -209,9 +219,9 @@ export function XveiManagement({ id, capabilities, problem, services, request, h
               <label>Email для Let's Encrypt<input type="email" value={form.email || ''} onChange={field('email')} placeholder="admin@ваш-домен" /></label>
             </>}
             {kind === 'vless-xdns' && <>
-              <label>Делегируемый поддомен<input value={form.domain || ''} onChange={field('domain')} required /></label>
-              <label>Имя DNS-сервера<input value={form.nameserver || ''} onChange={field('nameserver')} required /></label>
-              <label>Публичный IPv4<input value={form.publicIp || ''} onChange={field('publicIp')} required /></label>
+              <label>Делегируемый поддомен<input value={form.domain || ''} onChange={field('domain')} required placeholder="t.example.org" /></label>
+              <label>Имя DNS-сервера<input value={form.nameserver || ''} onChange={field('nameserver')} required placeholder="ns.example.org" /></label>
+              <label>Публичный IPv4<input value={form.publicIp || ''} onChange={field('publicIp')} required placeholder="IPv4 из A-записи DNS-сервера" /></label>
               <label>Локальный IPv4 для UDP 53<input value={form.listen || ''} onChange={field('listen')} placeholder="Публичный IPv4" /></label>
             </>}
             <p className="muted">XVEI применит подключение сразу и при необходимости перезапустит службы.</p>
@@ -221,12 +231,12 @@ export function XveiManagement({ id, capabilities, problem, services, request, h
           {(dialog === 'enable' || dialog === 'port' || inbound && ports[kind]) &&
             <label>Публичный порт<input type="number" min="1" max="65535" value={form.port || ''} onChange={field('port')} required /></label>}
           {dialog === 'enable' && <>
-            <label>{kind === 'wireguard-wss' ? 'DNS-имя для WSS' : 'DNS-имя или IPv4'}<input value={form.host || ''} onChange={field('host')} required /></label>
-            {kind === 'wireguard-wss' && <label>Email для сертификата<input type="email" value={form.email || ''} onChange={field('email')} /></label>}
+            <label>{kind === 'wireguard-wss' ? 'DNS-имя для WSS' : 'DNS-имя или IPv4'}<input value={form.host || ''} onChange={field('host')} required placeholder="vpn.example.org" /></label>
+            {kind === 'wireguard-wss' && <label>Email для сертификата<input type="email" placeholder="admin@example.org" value={form.email || ''} onChange={field('email')} /></label>}
             <p className="muted">XVEI настроит VPN на этом сервере.</p>
           </>}
-          {dialog === 'add-client' && <label>Имя клиента<input required value={form.client || ''} onChange={field('client')} /></label>}
-          {dialog === 'client-add' && <label>Имя пользователя<input required maxLength={64} pattern="[A-Za-z0-9_.@+\-]+" value={form.client || ''} onChange={field('client')} /></label>}
+          {dialog === 'add-client' && <label>Имя клиента<input required maxLength={32} placeholder="Например, phone-1" value={form.client || ''} onChange={field('client')} /></label>}
+          {dialog === 'client-add' && <label>Имя пользователя<input required maxLength={64} pattern="[A-Za-z0-9_.@+\-]+" value={form.client || ''} onChange={field('client')} placeholder="Например, phone-1" /></label>}
           {dialog === 'client-remove' && <p>Удалить пользователя «{form.client}» из «{form.tag}»? Его подключение перестанет работать.</p>}
           {dialog === 'remove-proxy' && <p>Удалить исходящее подключение {form.name} и отключить службу, если она принадлежит XVEI? Сначала удалите правила, использующие это подключение.</p>}
           {(inbound || dialog === 'enable' || dialog === 'apply') && <label className="check"><input type="checkbox" checked={form.openFirewall === true}
@@ -248,7 +258,12 @@ export function XveiManagement({ id, capabilities, problem, services, request, h
           {dialog === 'monitor-init' && !output && <p>Создать файл /etc/xvei/monitor.json с настройками по умолчанию?</p>}
           {dialog === 'update-proxy' && !output && <p>Обновить {form.name} на этом сервере? Во время обновления возможен перерыв в работе службы.</p>}
           {output && <pre className="output">{output}</pre>}
-          {output && ['link', 'config', 'inbound-links'].includes(dialog) && <>
+          {dialog === 'inbound-links' && !output && <p>Будут показаны все данные доступа «{form.tag}». Передавайте каждому клиенту только его ссылку.</p>}
+          {realityExport && !output && <label>Публичный адрес сервера для ссылки
+            <input value={form.host || ''} onChange={field('host')} placeholder="Автоматически по IP из XVEI" />
+            <small>При NAT или другом адресе входа укажите внешний IP или домен. Проверьте адрес в ссылке перед отправкой.</small>
+          </label>}
+          {output && ['link', 'config', 'inbound-links', 'client-link'].includes(dialog) && <>
             {(dialog === 'inbound-links' ? output.split(/\r?\n/).map(line => line.trim()).filter(line => /^[a-z][a-z0-9+.-]*:\/\//i.test(line)) : [output])
               .map((text, index) => <QrCode key={index} text={text} report={report} />)}
           </>}
@@ -259,7 +274,7 @@ export function XveiManagement({ id, capabilities, problem, services, request, h
               setDialog(null);
             }}>Отклонить предложение</button>}
             <button type="button" onClick={() => { setDialog(null); setOutput(''); }}>{output ? 'Закрыть' : 'Отмена'}</button>
-            {output ? <button type="button" onClick={() => api.copy(output).then(() => report('Скопировано', 'success')).catch(report)}><Copy size={15} />Копировать</button> :
+            {output ? <button type="button" onClick={() => api.copy(output).then(() => report('Скопировано', 'success')).catch(report)}><Copy size={15} />{dialog === 'inbound-links' ? 'Копировать весь вывод' : 'Копировать'}</button> :
               <button className="primary">{busy ? 'Выполняется…' : reads.includes(dialog) ? 'Показать' : 'Подтвердить'}</button>}
           </div>
         </fieldset>

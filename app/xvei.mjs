@@ -1,9 +1,11 @@
 import { checked, execute } from './ssh.mjs';
+import { realityTarget } from './reality.mjs';
 
 const modes = ['amneziawg', 'wireguard-wss'];
-export const inboundKinds = ['vless-tls', 'vless-ws', 'vless-xhttp-reality', 'vless-xhttp-tls', 'trojan-tcp', 'trojan-ws',
+const realityKinds = ['vless-tcp-reality', 'vless-xhttp-reality'];
+export const inboundKinds = ['vless-tls', 'vless-ws', ...realityKinds, 'vless-xhttp-tls', 'trojan-tcp', 'trojan-ws',
   'vmess-ws', 'shadowsocks', 'hysteria2', 'naive', 'turnable', 'vless-xdns'];
-const portKinds = ['vless-xhttp-reality', 'shadowsocks', 'hysteria2', 'naive', 'turnable'];
+const portKinds = [...realityKinds, 'shadowsocks', 'hysteria2', 'naive', 'turnable'];
 const managedModes = ['hysteria2', 'naive', 'turnable'];
 export const domainKinds = ['vless-tls', 'vless-ws', 'vless-xhttp-tls', 'trojan-tcp', 'trojan-ws', 'vmess-ws', 'naive'];
 const launcher = 'for bin in /usr/local/bin/xvei /usr/bin/xvei; do [ ! -x "$bin" ] || break; done; [ -x "$bin" ] || exit 127; real=$(readlink -f -- "$bin") && [ -f "$(dirname -- "$real")/lib/common.sh" ] || exit 127; ';
@@ -26,6 +28,7 @@ export async function xveiCapabilities(session) {
   const state = metadata.code === 0 ? JSON.parse(metadata.stdout) : {};
   return { ...state, inbound: /\bxvei add-inbound\b/.test(help), vpn: /\bxvei vpn enable\b/.test(help),
     setup: /\bxvei init\s/.test(help), domainInput: /\[--domain D --email E\]/.test(help),
+    tcpReality: help.includes('vless-tcp-reality'), clientLink: help.includes('xvei client link '),
     xdns: help.includes('vless-xdns'), clients: /\bxvei client list/.test(help), monitor: /\bxvei monitor\s/.test(help),
     checkUpdates: /\bxvei check-updates\s/.test(help), proxyUpdates: /\bxvei update-proxy\s/.test(help),
     vpnRouting: /\bxvei vpn route\s/.test(help) };
@@ -57,7 +60,8 @@ export function inboundArgs(form) {
   const args = ['add-inbound', kind];
   if (form.tag) args.push('--tag', tag(form.tag));
   if (portKinds.includes(kind)) args.push('--port', port(form.port));
-  if (kind === 'vless-xhttp-reality' || kind === 'turnable') args.push('--dest', value(form.dest, 1024));
+  if (realityKinds.includes(kind)) args.push('--dest', realityTarget(form.dest).target);
+  if (kind === 'turnable') args.push('--dest', value(form.dest, 1024));
   if (kind === 'shadowsocks') args.push('--method', value(form.method, 64));
   if (managedModes.includes(kind)) {
     if (!['xray', 'native'].includes(form.mode)) throw new Error('Выберите режим маршрутизации.');
@@ -115,15 +119,16 @@ export async function runXvei(session, action, form = {}) {
     return command(session, ['init'], true);
   }
   if (!capabilities) throw new Error('На сервере не найден совместимый XVEI.');
-  if (['clients-list', 'client-add', 'client-remove'].includes(action)) {
+  if (['clients-list', 'client-link', 'client-add', 'client-remove'].includes(action)) {
     if (!capabilities.clients || !Object.hasOwn(capabilities.owned || {}, form.tag)) throw new Error('Обновите XVEI для управления пользователями.');
-    const operation = { 'clients-list': 'list', 'client-add': 'add', 'client-remove': 'remove' }[action];
+    if (action === 'client-link' && !capabilities.clientLink) throw new Error('Обновите XVEI для получения персональной ссылки.');
+    const operation = { 'clients-list': 'list', 'client-link': 'link', 'client-add': 'add', 'client-remove': 'remove' }[action];
     const args = ['client', operation, tag(form.tag)];
     if (operation !== 'list') {
       if (!/^[A-Za-z0-9_.@+-]{1,64}$/.test(form.client || '') || form.client.startsWith('-')) throw new Error('Некорректное имя пользователя.');
       args.push(form.client);
     }
-    const output = await command(session, args, operation !== 'list');
+    const output = await command(session, args, operation === 'add' || operation === 'remove');
     return operation === 'list' ? JSON.parse(output) : output;
   }
   if (action === 'remove-proxy') {
@@ -147,10 +152,11 @@ export async function runXvei(session, action, form = {}) {
     return command(session, ['update-proxy', form.kind], true);
   }
   if (action === 'add-inbound') {
+    if (form.kind === 'vless-tcp-reality' && !capabilities.tcpReality) throw new Error('Обновите XVEI для TCP REALITY с Vision.');
     if (!capabilities.inbound || (form.kind === 'vless-xdns' && !capabilities.xdns)) throw new Error('Обновите XVEI на сервере.');
     if (domainKinds.includes(form.kind) && !capabilities.domain && !form.domain)
       throw new Error('Укажите домен в форме установки.');
-    if (form.domain && form.kind !== 'vless-xdns' && !capabilities.domainInput) throw new Error('Обновите XVEI для установки с доменом из панели.');
+    if (form.domain && domainKinds.includes(form.kind) && !capabilities.domainInput) throw new Error('Обновите XVEI для установки с доменом из панели.');
     const args = inboundArgs(form);
     if (!capabilities.configured && capabilities.setup) await command(session, ['init'], true);
     await command(session, args, true, undefined, form.openFirewall === true);

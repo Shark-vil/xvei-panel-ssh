@@ -151,6 +151,7 @@ export function createToolRunner({ servers, sessionFor, propose, allowRead, getM
         } else {
           if (!xvei.inbound || (form.kind === 'vless-xdns' && !xvei.xdns)) throw new Error('Операция подключения недоступна.');
           if (action === 'add-inbound') {
+            if (form.kind === 'vless-tcp-reality' && !xvei.tcpReality) throw new Error('Обновите XVEI для TCP REALITY с Vision.');
             if (domainKinds.includes(form.kind) && !xvei.domain && !form.domain) throw new Error('Укажите домен в форме установки.');
             inboundArgs(form);
           } else if (action === 'inbound-mode') {
