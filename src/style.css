@@ -270,8 +270,17 @@ dialog::backdrop { background: #11192f70; }
 .agent-sidebar .agent-log { max-height: none; flex: 1; min-height: 100px; }
 .agent-sidebar .agent-message { font-size: inherit; }
 .agent-progress pre { white-space: pre-wrap; overflow-wrap: anywhere; }
-.scroll-top { position: fixed; bottom: 18px; right: 20px; z-index: 2; background: var(--panel) !important; border: 1px solid var(--border) !important; }
-.app:has(.agent-sidebar:not([hidden])) .scroll-top { right: auto; left: 270px; }
 .workspace-nav { flex-wrap: wrap; overflow: visible; }
 .qr-code { display: grid; justify-items: center; gap: 10px; margin: 12px 0; } .qr-code img { max-width: 100%; height: auto; } .connection-link { overflow-wrap: anywhere; }
 .qr-code .inline { flex-wrap: wrap; justify-content: center; }
+.agent-sidebar { position: relative; resize: none; overflow: visible; }
+.agent-resizer { position: absolute; left: -4px; top: 0; bottom: 0; width: 8px; cursor: col-resize; touch-action: none; z-index: 3; }
+.agent-resizer:hover, .agent-resizer:focus-visible { background: var(--accent-weak); }
+.agent-sidebar > .profile-form { display: flex; flex-direction: column; gap: 10px; padding: 12px; }
+.agent-context { font-size: 12px; color: var(--muted); }
+.agent-context summary { cursor: pointer; }
+.agent-sidebar .agent-server select { padding: 6px 9px; }
+.agent-sidebar .agent-composer { margin-top: auto; }
+.agent-sidebar .agent-composer textarea { min-height: 56px; max-height: 160px; resize: vertical; font-weight: 400; }
+.agent-sidebar .dialog-actions { margin-top: 0; flex: none; }
+.agent-sidebar .agent-log { flex: 1 1 0; align-content: start; }

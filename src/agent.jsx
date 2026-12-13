@@ -1,7 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { Modal } from './dialogs.jsx';
 import Markdown from 'react-markdown';
-import { Send, Minus, Plus, ChevronRight, ArrowUp } from 'lucide-react';
+import { Send, Minus, Plus, ChevronRight } from 'lucide-react';
 
 const api = window.panel;
 const toolLabels = { list_servers: 'Список серверов', list_services: 'Поиск служб', read_config: 'Чтение конфигурации',
@@ -80,6 +80,8 @@ export function AgentSettings({ settings, onSave }) {
 export function AgentChat({ servers, initialServer, settings, proposals, close, openServer, collapsed }) {
   const [serverId, setServerId] = useState(initialServer);
   const [scale, setScale] = useState(() => Number(localStorage.getItem('agentScale')) || 100);
+  const [width, setWidth] = useState(() => Number(localStorage.getItem('agentWidth')) || 400);
+  const resize = value => { const next = Math.max(320, Math.min(innerWidth * .65, value)); setWidth(next); localStorage.setItem('agentWidth', next); };
   const [history, setHistory] = useState([]);
   const [message, setMessage] = useState('');
   const [pending, setPending] = useState('');
@@ -116,23 +118,27 @@ export function AgentChat({ servers, initialServer, settings, proposals, close, 
   }
   const count = proposals.filter(item => item.serverId === serverId).length;
   const disconnected = serverId && !servers.some(profile => profile.id === serverId);
-  return <aside className="agent-sidebar" hidden={collapsed} aria-label="AI агент" style={{ fontSize: scale + '%' }}>
+  return <aside className="agent-sidebar" hidden={collapsed} aria-label="AI агент" style={{ fontSize: scale + '%', width }}>
+    <div className="agent-resizer" role="separator" aria-label="Ширина панели агента" aria-orientation="vertical" tabIndex={0}
+      onKeyDown={event => { if (['ArrowLeft', 'ArrowRight'].includes(event.key)) { event.preventDefault(); resize(width + (event.key === 'ArrowLeft' ? 20 : -20)); } }}
+      onPointerDown={event => event.currentTarget.setPointerCapture(event.pointerId)}
+      onPointerMove={event => { if (event.currentTarget.hasPointerCapture(event.pointerId)) resize(innerWidth - event.clientX); }}
+      onPointerUp={event => event.currentTarget.releasePointerCapture(event.pointerId)} />
     <header className="dialog-head"><h2>AI агент</h2><div className="inline">
-      <button type="button" className="icon-button" aria-label="К началу переписки" title="К началу переписки" onClick={() => log.current?.scrollTo({ top: 0, behavior: 'smooth' })}><ArrowUp size={16} /></button>
       <button type="button" className="icon-button" aria-label="Уменьшить текст" onClick={() => setScale(value => { const next = Math.max(80, value - 10); localStorage.setItem('agentScale', next); return next; })}><Minus size={16} /></button>
       <button type="button" className="icon-button" aria-label="Увеличить текст" onClick={() => setScale(value => { const next = Math.min(150, value + 10); localStorage.setItem('agentScale', next); return next; })}><Plus size={16} /></button>
       <button type="button" className="icon-button" aria-label="Свернуть агента" onClick={close}><ChevronRight size={18} /></button>
     </div></header>
     <form className="profile-form" onSubmit={send}>
-      <label>Сервер<select value={serverId} disabled={Boolean(pending)} onChange={event => {
+      {(servers.length > 1 || disconnected || !serverId) && <label className="agent-server"><select aria-label="Сервер" value={serverId} disabled={Boolean(pending)} onChange={event => {
         setServerId(event.target.value); setHistory([]); setError('');
       }}>
         <option value="">Справка по панели</option>
         {disconnected && <option value={serverId}>Сервер отключён</option>}
         {servers.map(profile => <option key={profile.id} value={profile.id}>{profile.label}</option>)}
-      </select></label>
-      <p className="muted">{permissionModes[settings.permissionMode][0]}</p>
-      <p className="muted">Передача данных: {settings.allowData ? 'разрешена' : 'отключена'} · изменяется в настройках агента</p>
+      </select></label>}
+      <details className="agent-context"><summary>{servers.find(server => server.id === serverId)?.label || 'Справка по панели'}</summary>
+        <small>{permissionModes[settings.permissionMode][0]} · Передача данных: {settings.allowData ? 'разрешена' : 'отключена'}</small></details>
       {(history.length > 0 || pending) && <div className="agent-log" role="log" ref={log}>
         {[...history, ...(pending ? [{ role: 'user', content: pending }] : [])].map(({ role, content }, index) =>
           <div className={'agent-message ' + role} key={index}><strong>{role === 'assistant' ? 'Агент' : 'Вы'}</strong>
@@ -143,14 +149,14 @@ export function AgentChat({ servers, initialServer, settings, proposals, close, 
       {progress.length > 0 && <details><summary>Ход запроса ({progress.length})</summary><ol className="agent-progress">
         {progress.map((item, index) => <li key={index}>{new Date(item.time).toLocaleTimeString()} · {progressLabel(item)}{item.detail && <pre>{item.detail}</pre>}</li>)}
       </ol></details>}
-      <label>Задача<textarea rows={3} maxLength={16000} value={message} onChange={event => setMessage(event.target.value)}
+      <label className="agent-composer"><textarea aria-label="Сообщение агенту" rows={2} maxLength={16000} value={message} onChange={event => setMessage(event.target.value)}
         onKeyDown={event => { if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) { event.preventDefault(); void send(event); } }}
-        disabled={Boolean(pending) || disconnected} placeholder="Например, предложи новое правило маршрутизации в Xray" /></label>
+        disabled={Boolean(pending) || disconnected} placeholder="Сообщение…" /></label>
       {error && <p className="banner error" role="alert">{error}</p>}
       <div className="dialog-actions">
         {count > 0 && !disconnected && <button className="push" type="button" onClick={() => openServer(serverId)}>К предложениям ({count})</button>}
         {pending ? <button type="button" onClick={() => api.cancelAgent().catch(problem => setError(problem.message))}>Отменить запрос</button> :
-          <><small className="muted">Enter — отправить · Shift+Enter — новая строка</small><button className="primary icon-button" aria-label="Отправить" title="Отправить (Enter)" disabled={!message.trim() || disconnected}><Send size={18} /></button></>}
+          <button className="primary icon-button" aria-label="Отправить" title="Enter — отправить; Shift+Enter — новая строка" disabled={!message.trim() || disconnected}><Send size={18} /></button>}
       </div>
     </form>
   </aside>;

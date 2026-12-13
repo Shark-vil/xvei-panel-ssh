@@ -306,7 +306,6 @@ function App() {
         })}
       </div>
     </main>
-    <button className="scroll-top icon-button" title="Наверх" aria-label="Прокрутить наверх" onClick={() => document.getElementById('workspace-content').scrollTo({ top: 0, behavior: 'smooth' })}>↑</button>
     {(notice || stickyNotice) && <div className="toast-stack">
       {[stickyNotice, notice].filter(Boolean).map(message => <div key={message.type} role={message.type === 'error' ? 'alert' : 'status'} className={'toast ' + message.type}>
         {message.type === 'success' ? <CheckCircle2 size={18} /> : <CircleHelp size={18} />}<span>{message.message}</span>
