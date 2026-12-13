@@ -1,6 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { Modal } from './dialogs.jsx';
 import Markdown from 'react-markdown';
+import { Send, Minus, Plus, ChevronRight, ArrowUp } from 'lucide-react';
 
 const api = window.panel;
 const toolLabels = { list_servers: 'Список серверов', list_services: 'Поиск служб', read_config: 'Чтение конфигурации',
@@ -26,7 +27,7 @@ export function AgentSettings({ settings, onSave }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState(settings.error);
   const [notice, setNotice] = useState('');
-  const field = key => event => setForm(previous => ({ ...previous, [key]: event.target.value }));
+  const field = key => event => setForm(previous => ({ ...previous, [key]: event.target.value, ...(key === 'baseUrl' ? { allowData: false } : {}) }));
   async function save(event) {
     event.preventDefault();
     setBusy(true);
@@ -54,6 +55,8 @@ export function AgentSettings({ settings, onSave }) {
         {Object.entries(permissionModes).map(([id, [label]]) => <option key={id} value={id}>{label}</option>)}
       </select></label>
       <p className="muted" id="agent-permissions">{permissionModes[form.permissionMode][1]}</p>
+      <label className="check"><input type="checkbox" checked={form.allowData === true}
+        onChange={event => setForm({ ...form, allowData: event.target.checked })} />Разрешить отправку конфигов, журналов и вывода SSH на {form.baseUrl}</label>
       <label>URL API (OpenAI Chat Completions)<input type="url" required={form.enabled} maxLength={2048}
         value={form.baseUrl} onChange={field('baseUrl')} placeholder="https://api.openai.com/v1" /></label>
       <label>Прокси<input type="url" maxLength={2048} value={form.proxy} onChange={field('proxy')} placeholder="socks5://127.0.0.1:1080" /></label>
@@ -74,9 +77,9 @@ export function AgentSettings({ settings, onSave }) {
   </form>;
 }
 
-export function AgentChat({ servers, initialServer, settings, proposals, close, openServer }) {
+export function AgentChat({ servers, initialServer, settings, proposals, close, openServer, collapsed }) {
   const [serverId, setServerId] = useState(initialServer);
-  const [allowData, setAllowData] = useState(false);
+  const [scale, setScale] = useState(() => Number(localStorage.getItem('agentScale')) || 100);
   const [history, setHistory] = useState([]);
   const [message, setMessage] = useState('');
   const [pending, setPending] = useState('');
@@ -106,25 +109,30 @@ export function AgentChat({ servers, initialServer, settings, proposals, close, 
     setProgress([{ phase: 'prepare', time: Date.now() }]);
     setError('');
     try {
-      const answer = await api.agentChat({ serverId, allowData, message: text, history: history.slice(-12) });
+      const answer = await api.agentChat({ serverId, message: text, history: history.slice(-12) });
       setHistory(previous => [...previous, { role: 'user', content: text }, { role: 'assistant', content: answer }].slice(-24));
     } catch (problem) { setError(problem.message); setMessage(text); }
     finally { setPending(''); }
   }
   const count = proposals.filter(item => item.serverId === serverId).length;
   const disconnected = serverId && !servers.some(profile => profile.id === serverId);
-  return <Modal title="AI агент" wide onClose={close}>
+  return <aside className="agent-sidebar" hidden={collapsed} aria-label="AI агент" style={{ fontSize: scale + '%' }}>
+    <header className="dialog-head"><h2>AI агент</h2><div className="inline">
+      <button type="button" className="icon-button" aria-label="К началу переписки" title="К началу переписки" onClick={() => log.current?.scrollTo({ top: 0, behavior: 'smooth' })}><ArrowUp size={16} /></button>
+      <button type="button" className="icon-button" aria-label="Уменьшить текст" onClick={() => setScale(value => { const next = Math.max(80, value - 10); localStorage.setItem('agentScale', next); return next; })}><Minus size={16} /></button>
+      <button type="button" className="icon-button" aria-label="Увеличить текст" onClick={() => setScale(value => { const next = Math.min(150, value + 10); localStorage.setItem('agentScale', next); return next; })}><Plus size={16} /></button>
+      <button type="button" className="icon-button" aria-label="Свернуть агента" onClick={close}><ChevronRight size={18} /></button>
+    </div></header>
     <form className="profile-form" onSubmit={send}>
       <label>Сервер<select value={serverId} disabled={Boolean(pending)} onChange={event => {
-        setServerId(event.target.value); setHistory([]); setAllowData(false); setError('');
+        setServerId(event.target.value); setHistory([]); setError('');
       }}>
         <option value="">Справка по панели</option>
         {disconnected && <option value={serverId}>Сервер отключён</option>}
         {servers.map(profile => <option key={profile.id} value={profile.id}>{profile.label}</option>)}
       </select></label>
       <p className="muted">{permissionModes[settings.permissionMode][0]}</p>
-      {serverId && <label className="check"><input type="checkbox" checked={allowData} disabled={Boolean(pending) || disconnected}
-        onChange={event => setAllowData(event.target.checked)} />Разрешить отправку конфигов и журналов на {new URL(settings.baseUrl).host}</label>}
+      <p className="muted">Передача данных: {settings.allowData ? 'разрешена' : 'отключена'} · изменяется в настройках агента</p>
       {(history.length > 0 || pending) && <div className="agent-log" role="log" ref={log}>
         {[...history, ...(pending ? [{ role: 'user', content: pending }] : [])].map(({ role, content }, index) =>
           <div className={'agent-message ' + role} key={index}><strong>{role === 'assistant' ? 'Агент' : 'Вы'}</strong>
@@ -133,16 +141,17 @@ export function AgentChat({ servers, initialServer, settings, proposals, close, 
       {pending && <p role="status">{progressLabel(progress.at(-1) || { phase: 'request', step: 1 })} · {Math.max(0, Math.floor((now - started) / 1000))} с
         {progress.at(-1)?.phase !== 'approval' && now - (progress.at(-1)?.time || started) >= 15000 && ' · Новых событий пока нет; запрос ожидает API или сервер.'}</p>}
       {progress.length > 0 && <details><summary>Ход запроса ({progress.length})</summary><ol className="agent-progress">
-        {progress.map((item, index) => <li key={index}>{new Date(item.time).toLocaleTimeString()} · {progressLabel(item)}</li>)}
+        {progress.map((item, index) => <li key={index}>{new Date(item.time).toLocaleTimeString()} · {progressLabel(item)}{item.detail && <pre>{item.detail}</pre>}</li>)}
       </ol></details>}
       <label>Задача<textarea rows={3} maxLength={16000} value={message} onChange={event => setMessage(event.target.value)}
-        disabled={Boolean(pending)} placeholder="Например, предложи новое правило маршрутизации в Xray" /></label>
+        onKeyDown={event => { if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) { event.preventDefault(); void send(event); } }}
+        disabled={Boolean(pending) || disconnected} placeholder="Например, предложи новое правило маршрутизации в Xray" /></label>
       {error && <p className="banner error" role="alert">{error}</p>}
       <div className="dialog-actions">
         {count > 0 && !disconnected && <button className="push" type="button" onClick={() => openServer(serverId)}>К предложениям ({count})</button>}
         {pending ? <button type="button" onClick={() => api.cancelAgent().catch(problem => setError(problem.message))}>Отменить запрос</button> :
-          <button className="primary" disabled={!message.trim() || disconnected}>Отправить</button>}
+          <><small className="muted">Enter — отправить · Shift+Enter — новая строка</small><button className="primary icon-button" aria-label="Отправить" title="Отправить (Enter)" disabled={!message.trim() || disconnected}><Send size={18} /></button></>}
       </div>
     </form>
-  </Modal>;
+  </aside>;
 }

@@ -1,10 +1,10 @@
-import { app, BrowserWindow, clipboard, dialog, ipcMain, nativeTheme, shell } from 'electron';
+import { app, BrowserWindow, clipboard, dialog, ipcMain, nativeImage, nativeTheme, shell } from 'electron';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { createHash } from 'node:crypto';
 import { join } from 'node:path';
 import { connect } from './ssh.mjs';
 import { deleteProfile, findProfile, openVault, pinFingerprint, saveProfile, vaultState } from './profiles.mjs';
-import { applyConfig, backupConfig, backupList, discover, remoteConfig, serviceAction, serviceLogs, xdnsLookup } from './services.mjs';
+import { applyConfig, backupConfig, backupList, discover, remoteConfig, serviceAction, serviceState, serviceLogs, xdnsLookup } from './services.mjs';
 import { checkLatest, updatePage } from './updates.mjs';
 import { runXvei, xveiCapabilities } from './xvei.mjs';
 import { firewall } from './ufw.mjs';
@@ -164,8 +164,9 @@ handle('service:geo-assets', (id, service, file) =>
 handle('config:regexps', regexpErrors);
 handle('service:apply', (id, service, text, baseHash, validation) =>
   withService(id, service, (session, info) => applyConfig(session, info, text, baseHash, validation === true), true));
-handle('service:action', (id, service, action) =>
-  withService(id, service, (session, info) => serviceAction(session, info, action), true));
+handle('service:state', (id, service) => withService(id, service, serviceState));
+handle('service:action', (id, service, action, expectedState) =>
+  withService(id, service, (session, info) => serviceAction(session, info, action, expectedState), true));
 handle('service:logs', (id, service) => withService(id, service, serviceLogs));
 handle('service:backups', (id, service) => withService(id, service, backupList));
 handle('service:backup', (id, service, backup) =>
@@ -228,6 +229,12 @@ handle('clipboard:copy', value => {
   clipboard.writeText(value);
 });
 handle('clipboard:paste', () => clipboard.readText().slice(0, 1024 * 1024));
+handle('clipboard:image', value => {
+  if (typeof value !== 'string' || value.length > 2 * 1024 * 1024 || !/^data:image\/png;base64,[A-Za-z0-9+/=]+$/.test(value)) throw new Error('Некорректное изображение.');
+  const image = nativeImage.createFromDataURL(value);
+  if (image.isEmpty()) throw new Error('Не удалось прочитать изображение.');
+  clipboard.writeImage(image);
+});
 
 function createWindow() {
   window = new BrowserWindow({

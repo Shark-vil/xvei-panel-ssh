@@ -29,10 +29,17 @@ function App() {
   const [shortcuts, setShortcuts] = useState(() => readShortcuts(localStorage.getItem('editorShortcuts')));
   const [settingsPage, setSettingsPage] = useState('appearance');
   const [agent, setAgent] = useState(null);
+  const [agentOpen, setAgentOpen] = useState(false);
+  const [agentMounted, setAgentMounted] = useState(false);
+  const [approval, setApproval] = useState(null);
+  const [approvalBusy, setApprovalBusy] = useState(false);
+  useEffect(() => api.onAgentApproval(value => { setApproval(value); setApprovalBusy(false); }), []);
   const [proposals, setProposals] = useState([]);
   const [recording, setRecording] = useState(null);
   const [shortcutError, setShortcutError] = useState('');
   const updateBusy = useRef(false);
+  const notifiedVersion = useRef('');
+  const checkedAt = useRef(0);
   const dirtyServices = useRef(new Map());
   const [theme, setTheme] = useState(() => localStorage.getItem('theme') || 'system');
   const [systemDark, setSystemDark] = useState(() => matchMedia('(prefers-color-scheme: dark)').matches);
@@ -68,14 +75,25 @@ function App() {
     if (!autoUpdate) return;
     const initial = setTimeout(() => void checkUpdates(false), 1500);
     const timer = setInterval(() => void checkUpdates(false), 6 * 60 * 60 * 1000);
-    return () => { clearTimeout(initial); clearInterval(timer); };
+    const focus = () => void checkUpdates(false);
+    window.addEventListener('focus', focus);
+    window.addEventListener('online', focus);
+    return () => { clearTimeout(initial); clearInterval(timer); window.removeEventListener('focus', focus); window.removeEventListener('online', focus); };
   }, [autoUpdate]);
   async function checkUpdates(manual = true) {
-    if (updateBusy.current) return;
+    if (updateBusy.current || !manual && Date.now() - checkedAt.current < 10 * 60 * 1000) return;
     updateBusy.current = true;
     setChecking(true);
     setUpdateError('');
-    try { setUpdateInfo(await api.update()); }
+    try {
+      const info = await api.update();
+      checkedAt.current = Date.now();
+      setUpdateInfo(info);
+      if (info.update && notifiedVersion.current !== info.latest) {
+        notifiedVersion.current = info.latest;
+        report('Доступна новая версия ' + info.latest + '. Откройте «Настройки → Обновления», чтобы скачать её.', 'warning');
+      }
+    }
     catch (error) { if (manual) setUpdateError(error.message); }
     finally { updateBusy.current = false; setChecking(false); }
   }
@@ -222,7 +240,7 @@ function App() {
       <div className="top-actions">
         <span className="online-count"><i className="status-dot ready" />{tabs.filter(p => connections[p.id]?.status === 'ready').length} подключено</span>
         {updateInfo?.update && <button className="primary" onClick={() => { setSettingsPage('updates'); setDialog({ kind: 'settings' }); }}><Download size={16} />Доступна {updateInfo.latest}</button>}
-        {agent?.mcpUrl && <button onClick={() => setDialog({ kind: 'agent' })}><Bot size={17} />AI агент</button>}
+        {agent?.mcpUrl && <button aria-expanded={agentOpen} onClick={() => { setAgentMounted(true); setAgentOpen(value => !value); }}><Bot size={17} />AI агент</button>}
         <button className="icon-button" title="Настройки" aria-label="Настройки" onClick={() => setDialog({ kind: 'settings' })}><Settings size={19} /></button>
         <button className="icon-button" title="Справка" aria-label="Справка" onClick={() => setDialog({ kind: 'help' })}><CircleHelp size={18} /></button>
       </div>
@@ -258,7 +276,7 @@ function App() {
         <button className="icon-button tab-add" title="Добавить сервер" aria-label="Добавить сервер" onClick={() => setDialog({ kind: 'profile' })}><Plus size={17} /></button>
       </div>
       {vault.vaultError && <p className="banner warning">{vault.vaultError}</p>}
-      <div className="content">
+      <div className="content" id="workspace-content">
         {!active && <div className="welcome">
           <div className="welcome-mark"><Cable size={36} /></div>
           <h1>Управление серверами</h1>
@@ -288,6 +306,7 @@ function App() {
         })}
       </div>
     </main>
+    <button className="scroll-top icon-button" title="Наверх" aria-label="Прокрутить наверх" onClick={() => document.getElementById('workspace-content').scrollTo({ top: 0, behavior: 'smooth' })}>↑</button>
     {(notice || stickyNotice) && <div className="toast-stack">
       {[stickyNotice, notice].filter(Boolean).map(message => <div key={message.type} role={message.type === 'error' ? 'alert' : 'status'} className={'toast ' + message.type}>
         {message.type === 'success' ? <CheckCircle2 size={18} /> : <CircleHelp size={18} />}<span>{message.message}</span>
@@ -303,9 +322,14 @@ function App() {
     {dialog?.kind === 'help' && <Modal title="Управление по SSH" onClose={() => setDialog(null)}>
       <ul className="help-list"><li><Plug size={18} />Нажмите на сервер для подключения. Отметьте несколько профилей, чтобы открыть их одновременно.</li><li><ArrowDownUp size={18} />Копируйте выделенные блоки в редакторе и вставляйте их в других вкладках.</li><li><TerminalIcon size={18} />Откройте «SSH», чтобы работать с сервером вручную.</li></ul>
     </Modal>}
-    {dialog?.kind === 'agent' && <AgentChat servers={tabs.filter(profile => connections[profile.id]?.status === 'ready')}
+    {agentMounted && agent && <AgentChat collapsed={!agentOpen} servers={tabs.filter(profile => connections[profile.id]?.status === 'ready')}
       initialServer={connections[active]?.status === 'ready' ? active : ''} settings={agent} proposals={proposals}
-      close={() => setDialog(null)} openServer={id => { setActive(id); setDialog(null); }} />}
+      close={() => setAgentOpen(false)} openServer={id => { setActive(id); }} />}
+    {approval && <Modal title="Разрешение для AI агента" onClose={() => { if (!approvalBusy) { setApprovalBusy(true); api.approveAgent(approval.id, false).catch(report); } }}>
+      <h3>{approval.message}</h3><pre className="output">{approval.detail}</pre>
+      <div className="dialog-actions">{[[false, 'Отклонить'], [true, 'Разрешить один раз']].map(([allowed, label]) =>
+        <button key={label} disabled={approvalBusy} onClick={() => { setApprovalBusy(true); api.approveAgent(approval.id, allowed).catch(report); }}>{label}</button>)}</div>
+    </Modal>}
     {dialog?.kind === 'settings' && <Modal title="Настройки" onClose={() => { setDialog(null); setRecording(null); setShortcutError(''); }}>
       <nav className="settings-nav" aria-label="Разделы настроек">
         {Object.entries({ appearance: 'Оформление', shortcuts: 'Клавиши', updates: 'Обновления', agent: 'AI агент' }).map(([id, label]) =>

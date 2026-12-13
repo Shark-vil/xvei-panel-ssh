@@ -1,6 +1,6 @@
 {
   "name": "xvei-panel-ssh",
-  "version": "1.5.0",
+  "version": "1.6.0",
   "private": true,
   "description": "Desktop SSH manager for Xray and related tunnel services",
   "author": "Shark-vil",
@@ -50,6 +50,7 @@
   "dependencies": {
     "hash-wasm": "4.13.0",
     "json5": "2.2.3",
+    "qrcode": "1.5.4",
     "re2-wasm": "1.0.2",
     "ssh2": "1.17.0",
     "yaml": "2.9.1"

@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { Cable, Copy, Plus, RefreshCw, Shield, Trash2 } from 'lucide-react';
 import { Modal } from './dialogs.jsx';
+import { QrCode } from './qr-code.jsx';
 
 const api = window.panel;
 const inbounds = {
@@ -19,11 +20,12 @@ const titles = { install: 'Установить XVEI', apply: 'Применит�
   'revoke-client': 'Отозвать клиента', config: 'Конфигурация клиента', link: 'Ссылка клиента', command: 'Команда wstunnel',
   'remove-inbound': 'Удалить подключение XVEI', 'inbound-links': 'Клиентские ссылки XVEI',
   monitor: 'Мониторинг XVEI', 'monitor-init': 'Создать настройки мониторинга',
-  'check-updates': 'Проверка обновлений XVEI', 'update-proxy': 'Обновление службы', route: 'Исходящий маршрут VPN' };
+  'check-updates': 'Проверка обновлений XVEI', 'update-proxy': 'Обновление службы', route: 'Исходящий маршрут VPN',
+  'client-add': 'Добавить пользователя', 'client-remove': 'Удалить пользователя', 'remove-proxy': 'Удалить исходящее подключение' };
 const reads = ['config', 'link', 'command', 'inbound-links', 'check-updates'];
 const withOutput = [...reads, 'monitor', 'monitor-init', 'update-proxy', 'install', 'apply', 'update-xvei'];
 
-export function XveiManagement({ id, capabilities, problem, services, hasDraft, onMutation, onBusy, report, serverLabel, proposal, dismissProposal }) {
+export function XveiManagement({ id, capabilities, problem, services, request, hasDraft, onMutation, onBusy, report, serverLabel, proposal, dismissProposal }) {
   const [dialog, setDialog] = useState(null);
   const [proposalId, setProposalId] = useState(null);
   const [output, setOutput] = useState('');
@@ -33,6 +35,14 @@ export function XveiManagement({ id, capabilities, problem, services, hasDraft, 
   const [clients, setClients] = useState([]);
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
+  const [clientTag, setClientTag] = useState('');
+  const [inboundClients, setInboundClients] = useState([]);
+  async function loadClients(tag) {
+    setBusy(true); setError('');
+    try { setInboundClients(await api.xveiAction(id, 'clients-list', { tag })); setClientTag(tag); }
+    catch (error) { setError(error.message); }
+    finally { setBusy(false); }
+  }
 
   async function loadVpn(mode) {
     if (!capabilities?.vpn) return;
@@ -57,6 +67,7 @@ export function XveiManagement({ id, capabilities, problem, services, hasDraft, 
     setProposalId(id);
     setDialog(action);
   }
+  useEffect(() => { if (request) open(request.action, request.form); }, [request]);
   const field = key => event => setForm(previous => ({ ...previous, [key]: event.target.value }));
   const modeInput = <label>Маршрутизация<select value={form.mode || 'xray'} onChange={field('mode')}>
     <option value="xray">Через Xray</option><option value="native">Напрямую</option>
@@ -77,7 +88,8 @@ export function XveiManagement({ id, capabilities, problem, services, hasDraft, 
       else setDialog(null);
       if (!readOnly) {
         await onMutation();
-        if (!withOutput.includes(dialog)) report('Настройки XVEI обновлены', 'success');
+        report('Операция XVEI завершена', 'success');
+        if (['client-add', 'client-remove'].includes(dialog)) await loadClients(form.tag);
         if (['enable', 'port', 'disable', 'add-client', 'revoke-client', 'route'].includes(dialog)) await loadVpn(selected);
       }
     } catch (error) {
@@ -109,7 +121,8 @@ export function XveiManagement({ id, capabilities, problem, services, hasDraft, 
           <button disabled={busy} onClick={() => open('monitor-init')}>Создать настройки мониторинга</button></>}
         {capabilities.checkUpdates && <button disabled={busy} onClick={() => open('check-updates')}>Проверить обновления</button>}
         {capabilities.proxyUpdates && services.filter(service => ['warp', 'tor'].includes(service.kind)).map(service =>
-          <button key={service.id} disabled={busy} onClick={() => open('update-proxy', service)}>Обновить {service.name}</button>)}
+          <React.Fragment key={service.id}><button disabled={busy} onClick={() => open('update-proxy', service)}>Обновить {service.name}</button>
+            <button disabled={busy} className="danger-text" onClick={() => open('remove-proxy', service)}>Удалить {service.name}</button></React.Fragment>)}
       </div>
     </section>
     <section className="data-card">
@@ -123,11 +136,19 @@ export function XveiManagement({ id, capabilities, problem, services, hasDraft, 
           <span><strong>{tag}</strong><small>{inbounds[kind] || kind}{service?.tag === tag ? ' · ' + service.mode : ''}</small></span>
           {service?.tag === tag && <button disabled={busy} onClick={() => open('inbound-mode', service)}>Изменить режим</button>}
           <button disabled={busy} onClick={() => open('inbound-links', { tag })}>Ссылки</button>
+          {capabilities.clients && /^(vless-|vmess-|trojan-)/.test(kind) && <button disabled={busy} onClick={() => void loadClients(tag)}>Пользователи</button>}
           <button disabled={busy} className="icon-button danger-text" aria-label={'Удалить ' + tag} title="Удалить подключение"
             onClick={() => open('remove-inbound', { tag })}><Trash2 size={15} /></button>
         </div>;
       })}
     </section>
+    {clientTag && <section className="data-card"><div className="section-toolbar"><h3>Пользователи · {clientTag}</h3>
+      <button disabled={busy} onClick={() => open('client-add', { tag: clientTag })}><Plus size={15} />Пользователь</button></div>
+      {inboundClients.map((client, index) => <div className="data-row" key={index}><span>{client.name || 'Без имени'}</span>
+        <button disabled={busy} onClick={() => open('inbound-links', { tag: clientTag })}>Ссылки / QR</button>
+        <button disabled={busy || !client.name} className="danger-text" onClick={() => open('client-remove', { tag: clientTag, client: client.name })}>Удалить</button>
+      </div>)}
+    </section>}
     <section className="data-card">
       <div className="section-toolbar"><h3><Shield size={17} />VPN</h3>
         {capabilities.vpn && <button disabled={busy} onClick={() => loadVpn(selected).catch(error => setError(error.message))}><RefreshCw size={15} />Обновить</button>}
@@ -205,6 +226,9 @@ export function XveiManagement({ id, capabilities, problem, services, hasDraft, 
             <p className="muted">XVEI настроит VPN на этом сервере.</p>
           </>}
           {dialog === 'add-client' && <label>Имя клиента<input required value={form.client || ''} onChange={field('client')} /></label>}
+          {dialog === 'client-add' && <label>Имя пользователя<input required maxLength={64} pattern="[A-Za-z0-9_.@+\-]+" value={form.client || ''} onChange={field('client')} /></label>}
+          {dialog === 'client-remove' && <p>Удалить пользователя «{form.client}» из «{form.tag}»? Его подключение перестанет работать.</p>}
+          {dialog === 'remove-proxy' && <p>Удалить исходящее подключение {form.name} и отключить службу, если она принадлежит XVEI? Сначала удалите правила, использующие это подключение.</p>}
           {(inbound || dialog === 'enable' || dialog === 'apply') && <label className="check"><input type="checkbox" checked={form.openFirewall === true}
             onChange={event => setForm(previous => ({ ...previous, openFirewall: event.target.checked }))} />Открыть необходимые порты в активном файрволе</label>}
           {dialog === 'disable' && <p>Отключить {vpnNames[kind]} и отозвать всех его клиентов?</p>}
@@ -224,6 +248,10 @@ export function XveiManagement({ id, capabilities, problem, services, hasDraft, 
           {dialog === 'monitor-init' && !output && <p>Создать файл /etc/xvei/monitor.json с настройками по умолчанию?</p>}
           {dialog === 'update-proxy' && !output && <p>Обновить {form.name} на этом сервере? Во время обновления возможен перерыв в работе службы.</p>}
           {output && <pre className="output">{output}</pre>}
+          {output && ['link', 'config', 'inbound-links'].includes(dialog) && <>
+            {(dialog === 'inbound-links' ? output.split(/\r?\n/).map(line => line.trim()).filter(line => /^[a-z][a-z0-9+.-]*:\/\//i.test(line)) : [output])
+              .map((text, index) => <QrCode key={index} text={text} report={report} />)}
+          </>}
           {error && <p className="banner error" role="alert">{error}</p>}
           <div className="dialog-actions">
             {proposalId && <button className="push" type="button" onClick={() => {

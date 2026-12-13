@@ -259,3 +259,15 @@ dialog::backdrop { background: #11192f70; }
   .service-actions button { padding-inline: 7px; font-size: 11px; }
 }
 @media (prefers-reduced-motion: reduce) { .spin { animation: none; } }
+.app:has(.agent-sidebar:not([hidden])) { grid-template-columns: 252px minmax(0, 1fr) auto; }
+.app:has(.agent-sidebar:not([hidden])) .top { grid-column: span 3; }
+.agent-sidebar { grid-column: 3; grid-row: 2; width: 440px; min-width: 320px; max-width: 65vw; resize: horizontal; overflow: auto; background: var(--panel); border-left: 1px solid var(--border); display: flex; flex-direction: column; }
+.agent-sidebar > form { padding: 14px; min-height: 0; flex: 1; overflow: auto; }
+.agent-sidebar .agent-log { max-height: none; flex: 1; min-height: 100px; }
+.agent-sidebar .agent-message { font-size: inherit; }
+.agent-progress pre { white-space: pre-wrap; overflow-wrap: anywhere; }
+.scroll-top { position: fixed; bottom: 18px; right: 20px; z-index: 2; background: var(--panel) !important; border: 1px solid var(--border) !important; }
+.app:has(.agent-sidebar:not([hidden])) .scroll-top { right: auto; left: 270px; }
+.workspace-nav { flex-wrap: wrap; overflow: visible; }
+.qr-code { display: grid; justify-items: center; gap: 10px; margin: 12px 0; } .qr-code img { max-width: 100%; height: auto; } .connection-link { overflow-wrap: anywhere; }
+.qr-code .inline { flex-wrap: wrap; justify-content: center; }

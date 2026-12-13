@@ -69,7 +69,7 @@ export function dockerService(metadata) {
   const kind = vpn ? metadata.Vpn : container === 'warp-xray' ? 'warp' : '';
   if (kind) return {
     id: 'docker:' + metadata.Id, kind, name: serviceNames[kind], target: metadata.Id, container,
-    runtime: 'docker', state: metadata.State.Running ? 'active' : metadata.State.Status,
+    runtime: 'docker', state: metadata.State.Paused ? 'paused' : metadata.State.Restarting ? 'restarting' : metadata.State.Running ? 'active' : metadata.State.Status,
     detail: metadata.State.Health?.Status || metadata.State.Status,
     ...(kind === 'warp' && { socksBindings: metadata.PortBindings?.['1080/tcp'] || [] }),
     readOnly: true, external: vpn, reason: vpn ? 'Управление клиентами и настройками доступно во вкладке XVEI.' : ''
@@ -85,7 +85,7 @@ export function dockerService(metadata) {
   return { id: 'docker:' + metadata.Id, kind: 'xdns', name: serviceNames.xdns, target: metadata.Id,
     container: metadata.Name.replace(/^\//, ''), file: bind && isPath(bind.Source) ? bind.Source : '',
     containerFile: file, bin: metadata.Path, image: metadata.Image, user: metadata.User,
-    runtime: 'docker', format: 'json5', state: metadata.State.Running ? 'active' : metadata.State.Status,
+    runtime: 'docker', format: 'json5', state: metadata.State.Paused ? 'paused' : metadata.State.Restarting ? 'restarting' : metadata.State.Running ? 'active' : metadata.State.Status,
     detail: metadata.State.Health?.Status || metadata.State.Status,
     readOnly: Boolean(reason), external, reason };
 }
@@ -120,6 +120,7 @@ export async function discover(session) {
       }
       const service = unitService(unit, kind, (kind === 'xray' && externalXray) || unit.Id.startsWith('xvei-') ||
         generated.has(kind === 'hysteria' ? 'hysteria2' : kind));
+      service.controllable = !(kind === 'xray' && externalXray);
       result.push(kind === 'tor' ? { ...service, file: '', readOnly: true, reason: '' } : service);
       if (kind === 'tor') break;
     }
@@ -175,11 +176,26 @@ export async function applyConfig(session, service, text, baseHash, validateOnly
   return { hash: fingerprint(text), message: message.trim() };
 }
 
-export async function serviceAction(session, service, action) {
-  if (service.external) assertWritable(service);
+export async function serviceState(session, service) {
+  const output = await checked(session, service.runtime === 'systemd'
+    ? 'systemctl show --property=ActiveState --value -- "$1"'
+    : 'docker inspect --type container --format "{{if .State.Paused}}paused{{else if .State.Restarting}}restarting{{else if .State.Running}}active{{else}}{{.State.Status}}{{end}}" "$1"',
+  [service.target], { sudo: true });
+  return output.trim();
+}
+
+export async function serviceAction(session, service, action, expectedState) {
+  if (service.controllable === false) throw new Error('Служба управляется внешней панелью.');
   if (!['start', 'stop', 'restart'].includes(action)) throw new Error('Действие не поддерживается.');
+  const state = await serviceState(session, service);
+  if (expectedState !== undefined && expectedState !== state) throw new Error('Состояние службы изменилось. Проверьте обновлённый статус и повторите действие.');
   const command = service.runtime === 'systemd' ? 'systemctl' : 'docker';
   await checked(session, '"$1" "$2" -- "$3"', [command, action, service.target], { sudo: true, timeout: 90000 });
+  const after = await serviceState(session, service);
+  if (action === 'stop' ? !['inactive', 'exited', 'dead', 'failed'].includes(after) : after !== 'active') {
+    throw new Error('Действие завершилось, но состояние службы: ' + after + '. Проверьте журнал.');
+  }
+  return after;
 }
 
 export async function serviceLogs(session, service) {

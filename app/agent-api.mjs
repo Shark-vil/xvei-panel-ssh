@@ -2,7 +2,7 @@ import { agentTools, skill } from './agent-tools.mjs';
 import { callAgentTool } from './agent-mcp.mjs';
 
 export const defaultAgentSettings = {
-  enabled: false, baseUrl: 'https://api.openai.com/v1', proxy: '', apiKey: '', model: '', permissionMode: 'changes'
+  enabled: false, baseUrl: 'https://api.openai.com/v1', proxy: '', apiKey: '', model: '', permissionMode: 'changes', allowData: false
 };
 
 export function agentSettings(input, previous = defaultAgentSettings) {
@@ -37,7 +37,8 @@ export function agentSettings(input, previous = defaultAgentSettings) {
   if (enabled === true && (!baseUrl || !model)) throw new Error('Укажите URL API и модель.');
   const mode = input.permissionMode ?? previous.permissionMode;
   const permissionMode = ['changes', 'ask', 'read'].includes(mode) ? mode : 'read';
-  return { enabled: enabled === true, baseUrl, proxy, apiKey, model, permissionMode };
+  const allowData = (input.allowData ?? (baseUrl === previous.baseUrl ? previous.allowData : false)) === true;
+  return { enabled: enabled === true, baseUrl, proxy, apiKey, model, permissionMode, allowData };
 }
 
 export async function runAgent({ settings, fetch, run, request, context, signal }) {

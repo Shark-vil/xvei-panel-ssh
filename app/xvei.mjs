@@ -26,7 +26,7 @@ export async function xveiCapabilities(session) {
   const state = metadata.code === 0 ? JSON.parse(metadata.stdout) : {};
   return { ...state, inbound: /\bxvei add-inbound\b/.test(help), vpn: /\bxvei vpn enable\b/.test(help),
     setup: /\bxvei init\s/.test(help), domainInput: /\[--domain D --email E\]/.test(help),
-    xdns: help.includes('vless-xdns'), monitor: /\bxvei monitor\s/.test(help),
+    xdns: help.includes('vless-xdns'), clients: /\bxvei client list/.test(help), monitor: /\bxvei monitor\s/.test(help),
     checkUpdates: /\bxvei check-updates\s/.test(help), proxyUpdates: /\bxvei update-proxy\s/.test(help),
     vpnRouting: /\bxvei vpn route\s/.test(help) };
 }
@@ -115,6 +115,21 @@ export async function runXvei(session, action, form = {}) {
     return command(session, ['init'], true);
   }
   if (!capabilities) throw new Error('На сервере не найден совместимый XVEI.');
+  if (['clients-list', 'client-add', 'client-remove'].includes(action)) {
+    if (!capabilities.clients || !Object.hasOwn(capabilities.owned || {}, form.tag)) throw new Error('Обновите XVEI для управления пользователями.');
+    const operation = { 'clients-list': 'list', 'client-add': 'add', 'client-remove': 'remove' }[action];
+    const args = ['client', operation, tag(form.tag)];
+    if (operation !== 'list') {
+      if (!/^[A-Za-z0-9_.@+-]{1,64}$/.test(form.client || '') || form.client.startsWith('-')) throw new Error('Некорректное имя пользователя.');
+      args.push(form.client);
+    }
+    const output = await command(session, args, operation !== 'list');
+    return operation === 'list' ? JSON.parse(output) : output;
+  }
+  if (action === 'remove-proxy') {
+    if (!['warp', 'tor'].includes(form.kind)) throw new Error('Неизвестная служба.');
+    return command(session, ['remove-outbound', form.kind], true);
+  }
   if (action === 'apply') return command(session, ['apply'], true, undefined, form.openFirewall === true);
   if (action === 'update-xvei') return command(session, ['self-update'], true);
   if (action === 'monitor' && capabilities.monitor) {

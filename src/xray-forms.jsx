@@ -4,6 +4,7 @@ import JSON5 from 'json5';
 import { applyEdits, findNodeAtLocation, modify, parse as parseJsonc, parseTree } from 'jsonc-parser';
 import { inspectConfig } from '../app/config.mjs';
 import { Modal } from './dialogs.jsx';
+import { QrCode } from './qr-code.jsx';
 import { XrayInput } from './xray-input.jsx';
 import { xrayValues } from './xray-assist.mjs';
 
@@ -196,7 +197,8 @@ export function XrayForms({ text, update, disabled, report, owned = {}, dark, ge
     setForm(defaults);
     setDialog({ kind, ...fields });
   };
-  const set = name => event => setForm(previous => ({ ...previous, [name]: event.target.value }));
+  const set = name => event => setForm(previous => ({ ...previous, [name]: event.target.value,
+    ...(['host', 'port'].includes(name) ? { connectionLink: '' } : {}) }));
   const write = name => value => setForm(previous => ({ ...previous, [name]: value }));
   const deleteNode = (path, label) => open('remove', { path, label });
   const editNode = (path, label, original) => {
@@ -212,8 +214,11 @@ export function XrayForms({ text, update, disabled, report, owned = {}, dark, ge
     event.preventDefault();
     try {
       if (dialog.kind === 'link') {
-        await window.panel.copy(await clientLink(inbounds[dialog.index], dialog.client, form.host, form.port));
+        const link = await clientLink(inbounds[dialog.index], dialog.client, form.host, form.port);
+        await window.panel.copy(link);
+        setForm(previous => ({ ...previous, connectionLink: link }));
         report('Ссылка скопирована', 'success');
+        return;
       } else {
         let next;
         if (dialog.kind === 'remove') next = changeNode(text, dialog.path, undefined);
@@ -413,6 +418,7 @@ export function XrayForms({ text, update, disabled, report, owned = {}, dark, ge
         {dialog.kind === 'link' && <>
           <label>Публичный домен или IP сервера<input required value={form.host || ''} onChange={set('host')} /></label>
           <label>Публичный порт<input type="number" min="1" max="65535" required value={form.port} onChange={set('port')} /></label>
+          {form.connectionLink && <><code className="connection-link">{form.connectionLink}</code><QrCode text={form.connectionLink} report={report} /></>}
         </>}
         {dialog.kind === 'remove' && <p>Удалить «{dialog.label}» из конфигурации в редакторе?</p>}
         {error && <p className="banner error" role="alert">{error}</p>}

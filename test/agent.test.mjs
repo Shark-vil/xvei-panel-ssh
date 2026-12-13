@@ -6,6 +6,7 @@ import { agentSettings, runAgent } from '../app/agent-api.mjs';
 import { startMcp } from '../app/agent-mcp.mjs';
 import { createToolRunner, editConfig } from '../app/agent-tools.mjs';
 import { execute } from '../app/ssh.mjs';
+import { quote } from '../app/ssh.mjs';
 
 test('agent settings keep credentials scoped to an API endpoint', () => {
   const settings = agentSettings({ enabled: true, baseUrl: 'http://127.0.0.1:8000/v1/chat/completions/',
@@ -18,6 +19,41 @@ test('agent settings keep credentials scoped to an API endpoint', () => {
   assert.equal(agentSettings({ ...settings, apiKey: '', baseUrl: 'https://other.example/v1' }, settings).apiKey, '');
   assert.throws(() => agentSettings({ ...settings, baseUrl: 'file:///local/v1' }));
   assert.throws(() => agentSettings({ ...settings, proxy: 'socks5://user:pass@127.0.0.1:1080' }));
+});
+
+test('data consent persists and defaults to off for a different endpoint', () => {
+  const settings = agentSettings({ baseUrl: 'https://other.example/v1', allowData: true });
+  assert.equal(agentSettings(JSON.parse(JSON.stringify(settings))).allowData, true);
+  assert.equal(agentSettings({}, settings).allowData, true);
+  assert.equal(agentSettings({ baseUrl: 'https://new.example/v1' }, settings).allowData, false);
+  assert.equal(agentSettings({ allowData: 'true' }).allowData, false);
+});
+
+test('a complete model SSH command reaches approval and SSH unchanged; a single letter is rejected', async () => {
+  const command = "uptime; printf '%s\\n' 'a b'; free -h\ndf -h";
+  const session = { client: { exec(actual, callback) {
+    assert.equal(actual, ['sh', '-c', command, 'panel'].map(quote).join(' '));
+    const channel = new EventEmitter();
+    channel.stderr = new EventEmitter(); channel.stderr.setEncoding = () => {};
+    channel.end = () => { channel.emit('data', Buffer.from('load average: 0.1')); channel.emit('close', 0); };
+    callback(null, channel);
+  } } };
+  const run = createToolRunner({ servers: () => [{ id: 'one', label: 'Server' }], sessionFor: () => session,
+    approve: async (_context, _name, detail) => { assert.ok(detail.endsWith(command)); return true; } });
+  await assert.rejects(run('run_ssh_command', { serverId: 'one', command: 'U' }), /неверные аргументы/);
+  let requests = 0;
+  await runAgent({ settings: agentSettings({}), request: { message: 'Проверь нагрузку', history: [] },
+    context: { serverId: 'one', allowData: true, check() {} }, run,
+    fetch: async (_url, options) => {
+      if (requests++) {
+        assert.match(JSON.parse(options.body).messages.at(-1).content, /load average/);
+        return Response.json({ choices: [{ message: { content: 'Проверено' } }] });
+      }
+      return Response.json({ choices: [{ message: { tool_calls: [{ type: 'function', id: 'cmd', function: {
+        name: 'run_ssh_command', arguments: JSON.stringify({ serverId: 'one', command })
+      } }] } }] });
+    } });
+  assert.equal(requests, 2);
 });
 
 test('permission mode blocks change tools and can require one-time consent for reads', async () => {

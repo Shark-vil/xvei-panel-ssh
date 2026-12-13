@@ -20,12 +20,14 @@ contextBridge.exposeInMainWorld('panel', {
   agentSettings: invoke('agent:settings'), saveAgent: invoke('agent:save'), agentMcpToken: invoke('agent:mcp-token'),
   agentChat: invoke('agent:chat'), cancelAgent: invoke('agent:cancel'), onAgentProposal: listen('agent:proposal'),
   onAgentProgress: listen('agent:progress'),
+  onAgentApproval: listen('agent:approval'), approveAgent: invoke('agent:approve'),
   xveiCapabilities: invoke('xvei:capabilities'), xveiAction: invoke('xvei:action'),
   firewall: invoke('firewall:request'),
   config: invoke('service:config'), apply: invoke('service:apply'), action: invoke('service:action'),
+  serviceState: invoke('service:state'),
   geoAssets: invoke('service:geo-assets'), regexpErrors: invoke('config:regexps'),
   logs: invoke('service:logs'), backups: invoke('service:backups'), backup: invoke('service:backup'),
   dns: invoke('service:dns'), shellStart: invoke('shell:start'), shellWrite: invoke('shell:write'),
   shellResize: invoke('shell:resize'), shellStop: invoke('shell:stop'), onShell: listen('shell:event'),
-  copy: invoke('clipboard:copy'), paste: invoke('clipboard:paste')
+  copy: invoke('clipboard:copy'), copyImage: invoke('clipboard:image'), paste: invoke('clipboard:paste')
 });

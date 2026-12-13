@@ -31,7 +31,7 @@ Object.assign(xveiProperties, {
 });
 const definitions = [
   ['run_ssh_command', 'Выполнить SSH-команду с root/sudo после отдельного подтверждения точного текста оператором. Вывод возвращается агенту. В режиме просмотра недоступно.', object({
-    ...server, command: { ...str(16000), pattern: '\\S' }
+    ...server, command: { ...str(16000), minLength: 2, pattern: '\\S' }
   }), true],
   ['list_servers', 'Список подключённых профилей с названием и ID.', object({})],
   ['list_services', 'Обнаруженные службы, их статус, путь к конфигу, формат и ограничения.', object(server)],
@@ -58,6 +58,7 @@ function valid(schema, value) {
   if (schema.type === 'boolean') return typeof value === 'boolean';
   if (schema.type === 'string') return typeof value === 'string' && !value.includes('\0') &&
     (schema.maxLength === undefined || value.length <= schema.maxLength) &&
+    (schema.minLength === undefined || value.trim().length >= schema.minLength) &&
     (!schema.enum || schema.enum.includes(value)) && (!schema.pattern || new RegExp(schema.pattern).test(value));
   if (schema.type === 'array') return Array.isArray(value) && value.length >= schema.minItems &&
     value.length <= schema.maxItems && value.every(item => valid(schema.items, item));
@@ -116,12 +117,15 @@ export function createToolRunner({ servers, sessionFor, propose, allowRead, getM
           throw new Error('Вызов инструмента отклонён оператором.');
         }
         check();
+        context.progress?.({ phase: 'tool', tool: name, detail: args.command });
         const operation = (session.operations || Promise.resolve()).catch(() => {}).then(async () => {
           check();
           return execute(session, args.command, [], { sudo: true, timeout: 120000, signal: context.signal });
         });
         session.operations = operation;
         const result = await operation;
+        context.progress?.({ phase: 'tool-done', tool: name,
+          detail: `Код: ${result.code}\n${result.stdout.slice(-4000)}\n${result.stderr.slice(-4000)}` });
         return { code: result.code, signal: result.signal, stdout: result.stdout.slice(-16000), stderr: result.stderr.slice(-16000),
           truncated: result.stdout.length > 16000 || result.stderr.length > 16000 };
       }
@@ -162,7 +166,7 @@ export function createToolRunner({ servers, sessionFor, propose, allowRead, getM
       const info = found.find(item => item.id === args.serviceId);
       if (!info) throw new Error('Служба не найдена. Обновите список через list_services.');
       if (name === 'propose_service_action') {
-        if (info.external) throw new Error('Служба управляется внешним инструментом.');
+        if (info.controllable === false) throw new Error('Служба управляется внешней панелью.');
         check();
         return propose(args.serverId, { kind: 'service', serviceId: info.id, action: args.action });
       }

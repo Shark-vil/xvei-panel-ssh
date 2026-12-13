@@ -1,4 +1,4 @@
-import { app, dialog, safeStorage, session as electronSession } from 'electron';
+import { app, safeStorage, session as electronSession } from 'electron';
 import { randomUUID } from 'node:crypto';
 import { mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
@@ -14,24 +14,31 @@ export function setupAgent({ handle, emit, getWindow, servers, sessionFor, canSt
   let active;
   let saves = Promise.resolve();
   let proxyChanges = Promise.resolve();
+  handle('agent:approve', (id, allowed) => {
+    if (approval?.id === id) approval.resolve(allowed === true);
+  });
   const file = () => join(app.getPath('userData'), 'agent.enc');
   const linux = process.platform === 'linux';
   async function ask(context, message, detail) {
     const window = getWindow();
     if (!window || approval || context.signal?.aborted) return false;
     const pending = new AbortController();
+    pending.id = randomUUID();
     approval = pending;
     context.progress?.({ phase: 'approval' });
     try {
-      const { response } = await dialog.showMessageBox(window, {
-        title: 'Разрешение для AI агента', type: 'question',
-        buttons: ['Отклонить', 'Разрешить один раз'], defaultId: 0, cancelId: 0, message, detail,
-        signal: context.signal ? AbortSignal.any([pending.signal, context.signal]) : pending.signal
+      const signal = context.signal ? AbortSignal.any([pending.signal, context.signal]) : pending.signal;
+      const response = await new Promise(resolve => {
+        const abort = () => resolve(false);
+        pending.resolve = value => { signal.removeEventListener('abort', abort); resolve(value); };
+        signal.addEventListener('abort', abort, { once: true });
+        if (signal.aborted) return pending.resolve(false);
+        emit('agent:approval', { id: pending.id, message, detail });
       });
-      const allowed = response === 1 && !pending.signal.aborted && !context.signal?.aborted;
+      const allowed = response === true && !pending.signal.aborted && !context.signal?.aborted;
       if (!allowed && context.serverId !== undefined) context.declined = true;
       return allowed;
-    } finally { approval = undefined; context.progress?.({ phase: 'resume' }); }
+    } finally { emit('agent:approval', null); approval = undefined; context.progress?.({ phase: 'resume' }); }
   }
   const run = createToolRunner({
     servers, sessionFor,
@@ -95,13 +102,13 @@ export function setupAgent({ handle, emit, getWindow, servers, sessionFor, canSt
   handle('agent:chat', async request => {
     if (!mcp) throw new Error('Включите AI агента в настройках.');
     if (active && !active.signal.aborted) throw new Error('Дождитесь ответа AI агента.');
-    const { serverId, allowData } = request;
+    const { serverId } = request;
     const target = serverId === '' ? undefined : sessionFor(serverId);
     const controller = new AbortController();
     active = controller;
     const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(180000)]);
     const snapshot = settings;
-    const context = { serverId, signal, allowData: allowData === true,
+    const context = { serverId, signal, allowData: snapshot.allowData === true,
       progress(update) { if (active === controller) emit('agent:progress', update); }, check() {
       if (signal.aborted) throw new Error('Запрос отменён или истекло время ожидания.');
       if (target && sessionFor(serverId) !== target) throw new Error('Подключение к серверу изменилось.');
