@@ -194,7 +194,11 @@ button.service-card:hover { border-color: var(--accent); background: var(--panel
 .socks-results li { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 10px 0; border-top: 1px solid var(--border); }
 .socks-results p { margin: 4px 0 0; overflow-wrap: anywhere; }
 .socks-results .socks-error { color: var(--red); }
-.forms { display: grid; gap: 10px; }
+.forms { display: grid; grid-template-columns: minmax(0, 1fr); gap: 10px; }
+.forms .inline, .forms .section-toolbar, .forms .data-row { flex-wrap: wrap; }
+.forms .data-row > span { flex-basis: 220px; min-width: 0; }
+.forms .section-toolbar h3 { min-width: 0; overflow-wrap: anywhere; }
+.forms button { max-width: 100%; white-space: normal; }
 .data-card { border: 1px solid var(--border); padding: 0 12px 10px; border-radius: 9px; }
 .data-row { display: flex; gap: 8px; align-items: center; padding: 4px 0; border-top: 1px solid var(--border); }
 .data-row span { flex: 1; overflow-wrap: anywhere; }
