@@ -62,6 +62,7 @@ export async function runAgent({ settings, fetch, run, request, context, signal 
     const body = JSON.stringify({ model: settings.model, messages, tools, stream: false });
     if (Buffer.byteLength(body) > 3 * 1024 * 1024) throw new Error('Слишком много данных для одного запроса к модели.');
     let response;
+    context.progress?.({ phase: 'request', step: step + 1 });
     try {
       response = await fetch(settings.baseUrl + '/chat/completions',
         { method: 'POST', headers, body, redirect: 'error', credentials: 'omit', signal });
@@ -74,6 +75,7 @@ export async function runAgent({ settings, fetch, run, request, context, signal 
       throw new Error('AI API вернул HTTP ' + response.status + '. Проверьте URL, ключ и модель.');
     }
     const reader = response.body?.getReader();
+    context.progress?.({ phase: 'response', step: step + 1 });
     if (!reader) throw new Error('AI API вернул пустой ответ.');
     const chunks = [];
     let size = 0;
@@ -104,8 +106,10 @@ export async function runAgent({ settings, fetch, run, request, context, signal 
     for (const call of calls) {
       context.check();
       let args;
+      context.progress?.({ phase: 'tool', step: step + 1, tool: call.function.name });
       try { args = JSON.parse(call.function.arguments); } catch { args = false; }
       const result = await callAgentTool(run, { name: call.function.name, arguments: args ?? false }, context);
+      context.progress?.({ phase: result.isError ? 'tool-error' : 'tool-done', step: step + 1, tool: call.function.name });
       context.check();
       if (context.declined) return 'Вызов инструмента отклонён. Агент остановил выполнение этой задачи.';
       messages.push({ role: 'tool', tool_call_id: call.id, content: result.content[0].text });

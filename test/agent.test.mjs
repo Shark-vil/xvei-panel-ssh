@@ -5,6 +5,7 @@ import test from 'node:test';
 import { agentSettings, runAgent } from '../app/agent-api.mjs';
 import { startMcp } from '../app/agent-mcp.mjs';
 import { createToolRunner, editConfig } from '../app/agent-tools.mjs';
+import { execute } from '../app/ssh.mjs';
 
 test('agent settings keep credentials scoped to an API endpoint', () => {
   const settings = agentSettings({ enabled: true, baseUrl: 'http://127.0.0.1:8000/v1/chat/completions/',
@@ -139,8 +140,62 @@ test('Chat Completions sends tool outputs back to the model on the chosen server
     return Response.json({ choices: [{ message }] });
   };
   const settings = agentSettings({ baseUrl: 'http://localhost:8000/v1', apiKey: 'test', model: 'test' });
+  const progress = [];
   assert.equal(await runAgent({ settings, fetch, run, request: { message: 'Назови сервер', history: [] },
-    context: { serverId: 'two', check() {} } }), 'Готово');
+    context: { serverId: 'two', check() {}, progress: update => progress.push(update) } }), 'Готово');
+  assert.deepEqual(progress.map(item => item.phase), ['request', 'response', 'tool', 'tool-done', 'request', 'response']);
   assert.deepEqual(requests[1].messages.at(-1), { role: 'tool', tool_call_id: 'call', content: '[{"id":"two"}]' });
   assert.ok(requests[0].tools.some(tool => tool.function.name === 'propose_config_edit'));
+});
+
+test('SSH commands require exact-text approval in all change modes and never run after rejection', async () => {
+  let mode = 'changes';
+  let allowed = false;
+  let executions = 0;
+  const session = { client: { exec(command, callback) {
+    executions++;
+    assert.match(command, /printf/);
+    const channel = new EventEmitter();
+    channel.stderr = new EventEmitter();
+    channel.stderr.setEncoding = () => {};
+    channel.end = () => { channel.emit('data', Buffer.from('ok')); channel.emit('close', 0); };
+    callback(null, channel);
+  } } };
+  const approvals = [];
+  const run = createToolRunner({ servers: () => [{ id: 'one', label: 'Test' }], sessionFor: () => session,
+    getMode: () => mode, approve: async (_context, name, detail) => { approvals.push(detail); return allowed; } });
+  const args = { serverId: 'one', command: 'printf ok' };
+  const context = { serverId: 'one', allowData: true };
+  await assert.rejects(run('run_ssh_command', args, context), /отклонён/);
+  assert.equal(executions, 0);
+  allowed = true;
+  for (mode of ['changes', 'ask']) {
+    assert.equal((await run('run_ssh_command', args, context)).stdout, 'ok');
+  }
+  assert.equal(approvals.length, 3);
+  assert.ok(approvals.every(text => text.includes('printf ok') && text.includes('Test')));
+  mode = 'read';
+  await assert.rejects(run('run_ssh_command', args, context), /Только просмотр/);
+  mode = 'changes';
+  await assert.rejects(run('run_ssh_command', args, { ...context, allowData: false }), /Разрешите передачу/);
+  assert.equal(executions, 2);
+});
+
+test('SSH cancellation terminates the channel and pre-cancelled commands never start', async () => {
+  const controller = new AbortController();
+  let executed = 0;
+  let terminated = false;
+  const channel = new EventEmitter();
+  channel.stderr = new EventEmitter();
+  channel.stderr.setEncoding = () => {};
+  channel.end = () => {};
+  channel.signal = signal => { terminated = signal === 'TERM'; };
+  channel.close = () => {};
+  const session = { client: { exec(_command, callback) { executed++; callback(null, channel); } } };
+  const pending = execute(session, 'sleep 20', [], { signal: controller.signal });
+  controller.abort();
+  await assert.rejects(pending, /отменена/);
+  assert.ok(terminated);
+  await assert.rejects(execute(session, 'sleep 20', [], { signal: controller.signal }), /отменена/);
+  assert.equal(executed, 1);
 });

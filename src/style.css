@@ -212,11 +212,12 @@ button.service-card:hover { border-color: var(--accent); background: var(--panel
 .trust, .credential-form { width: min(100%, 435px); padding: 16px; background: var(--panel); border: 1px solid var(--border); border-radius: 10px; display: grid; gap: 10px; text-align: left; }
 .trust code { font-size: 11px; overflow-wrap: anywhere; background: var(--soft); padding: 7px 9px; }
 .trust p { color: var(--muted); }
-dialog { width: min(490px, calc(100vw - 42px)); max-height: calc(100vh - 42px); overflow: auto; padding: 0; border: 1px solid var(--border); border-radius: 13px; background: var(--panel); color: var(--text); box-shadow: var(--shadow); }
+dialog { width: min(490px, calc(100vw - 42px)); max-height: calc(100vh - 42px); overflow: hidden; padding: 0; border: 1px solid var(--border); border-radius: 13px; background: var(--panel); color: var(--text); box-shadow: var(--shadow); }
+dialog[open] { display: flex; flex-direction: column; }
 dialog.wide { width: min(780px, calc(100vw - 42px)); }
 dialog::backdrop { background: #11192f70; }
-.dialog-head { display: flex; align-items: center; justify-content: space-between; padding: 11px 17px; border-bottom: 1px solid var(--border); }
-.dialog-body { padding: 15px 17px; }
+.dialog-head { display: flex; flex: none; align-items: center; justify-content: space-between; padding: 11px 17px; border-bottom: 1px solid var(--border); }
+.dialog-body { padding: 15px 17px; min-height: 0; overflow: auto; }
 .settings-nav { display: flex; flex-wrap: wrap; gap: 5px; margin-bottom: 16px; border-bottom: 1px solid var(--border); padding-bottom: 9px; }
 .settings-nav button { background: transparent; border-color: transparent; color: var(--muted); }
 .settings-nav button.active { background: var(--accent-weak); color: var(--accent); }
@@ -224,6 +225,10 @@ dialog::backdrop { background: #11192f70; }
 .agent-message { border: 1px solid var(--border); border-radius: 8px; padding: 8px 10px; }
 .agent-message.user { background: var(--soft); }
 .agent-message p { white-space: pre-wrap; overflow-wrap: anywhere; }
+.agent-message.assistant p { white-space: normal; }
+.agent-message pre { overflow: auto; white-space: pre; padding: 8px; background: var(--canvas); }
+.agent-message code { overflow-wrap: anywhere; }
+.agent-progress { max-height: 18vh; overflow: auto; color: var(--muted); font-size: 12px; }
 .agent-proposals { margin: 12px 0; }
 .agent-proposals > h3 { padding: 9px 10px; }
 .agent-proposals .data-row span { overflow-wrap: anywhere; }

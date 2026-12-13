@@ -220,7 +220,7 @@ def suggestions(state, candidates):
     return result
 
 
-def edit(state, candidates, connection, auto=False):
+def edit(state, candidates, connection, auto=False, approved=False):
     proposed = suggestions(state, candidates) if state['active'] else []
     changes = []
     if not auto:
@@ -248,10 +248,12 @@ def edit(state, candidates, connection, auto=False):
     operations, _ = plan(state, changes)
     if not operations:
         return
+    if approved and any(op['ssh'] for op in operations):
+        raise ValueError('SSH port changes require a separate confirmation in the firewall editor')
     print('Before → after:')
     selected = []
     for op in operations:
-        if input('{} → {}. Apply? [y/N] '.format(op['before'], op['after'])).lower() == 'y':
+        if approved or input('{} → {}. Apply? [y/N] '.format(op['before'], op['after'])).lower() == 'y':
             selected.append(op['change'])
     operations, excluded = plan(state, selected)
     if any(op['ssh'] for op in operations) and input(
@@ -277,8 +279,8 @@ def main():
     mode = sys.argv[1]
     connection = sys.argv[2] if len(sys.argv) > 2 else os.environ.get('SSH_CONNECTION', '')
     request = json.load(sys.stdin) if mode in ('preview', 'apply') else {}
-    if mode in ('edit', 'open'):
-        edit(snapshot(connection), sys.argv[3:], connection, auto=mode == 'open')
+    if mode in ('edit', 'open', 'open-approved'):
+        edit(snapshot(connection), sys.argv[3:], connection, auto=mode != 'edit', approved=mode == 'open-approved')
         return
     with open('/run/xvei-ufw.lock', 'a') as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)

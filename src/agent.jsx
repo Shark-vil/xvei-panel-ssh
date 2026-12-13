@@ -1,7 +1,20 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { Modal } from './dialogs.jsx';
+import Markdown from 'react-markdown';
 
 const api = window.panel;
+const toolLabels = { list_servers: 'Список серверов', list_services: 'Поиск служб', read_config: 'Чтение конфигурации',
+  read_logs: 'Чтение журнала', xvei_status: 'Проверка XVEI', firewall_status: 'Проверка UFW',
+  propose_config_edit: 'Подготовка правки', propose_service_action: 'Подготовка действия службы',
+  propose_xvei_action: 'Заполнение формы XVEI', run_ssh_command: 'Выполнение SSH-команды' };
+function progressLabel({ phase, step, tool }) {
+  if (phase === 'prepare') return 'Подготовка запроса';
+  if (phase === 'request') return `Ожидание ответа API · шаг ${step}`;
+  if (phase === 'response') return 'Получение ответа API';
+  if (phase === 'approval') return 'Ожидание вашего подтверждения';
+  if (phase === 'resume') return 'Продолжение запроса';
+  return (toolLabels[tool] || tool) + (phase === 'tool-done' ? ' · завершено' : phase === 'tool-error' ? ' · ошибка' : '…');
+}
 const permissionModes = {
   read: ['Только просмотр', 'Агент может собирать сведения о сервере. Предложения правок отключены.'],
   ask: ['Подтверждать каждый инструмент', 'Панель запрашивает разрешение на каждый вызов. Перед применением правки будет отдельное подтверждение.'],
@@ -69,6 +82,16 @@ export function AgentChat({ servers, initialServer, settings, proposals, close, 
   const [pending, setPending] = useState('');
   const [error, setError] = useState('');
   const log = useRef(null);
+  const [progress, setProgress] = useState([]);
+  const [started, setStarted] = useState(0);
+  const [now, setNow] = useState(Date.now());
+  useEffect(() => api.onAgentProgress(update => setProgress(previous =>
+    [...previous, { ...update, time: Date.now() }].slice(-60))), []);
+  useEffect(() => {
+    if (!pending) return;
+    const timer = setInterval(() => setNow(Date.now()), 1000);
+    return () => clearInterval(timer);
+  }, [pending]);
   useEffect(() => () => { void api.cancelAgent().catch(() => {}); }, []);
   useEffect(() => { if (log.current) log.current.scrollTop = log.current.scrollHeight; }, [history, pending]);
 
@@ -78,6 +101,9 @@ export function AgentChat({ servers, initialServer, settings, proposals, close, 
     const text = message.trim();
     setMessage('');
     setPending(text);
+    setStarted(Date.now());
+    setNow(Date.now());
+    setProgress([{ phase: 'prepare', time: Date.now() }]);
     setError('');
     try {
       const answer = await api.agentChat({ serverId, allowData, message: text, history: history.slice(-12) });
@@ -101,8 +127,14 @@ export function AgentChat({ servers, initialServer, settings, proposals, close, 
         onChange={event => setAllowData(event.target.checked)} />Разрешить отправку конфигов и журналов на {new URL(settings.baseUrl).host}</label>}
       {(history.length > 0 || pending) && <div className="agent-log" role="log" ref={log}>
         {[...history, ...(pending ? [{ role: 'user', content: pending }] : [])].map(({ role, content }, index) =>
-          <div className={'agent-message ' + role} key={index}><strong>{role === 'assistant' ? 'Агент' : 'Вы'}</strong><p>{content}</p></div>)}
+          <div className={'agent-message ' + role} key={index}><strong>{role === 'assistant' ? 'Агент' : 'Вы'}</strong>
+            {role === 'assistant' ? <Markdown skipHtml components={{ img: () => null, a: ({ children }) => <span>{children}</span> }}>{content}</Markdown> : <p>{content}</p>}</div>)}
       </div>}
+      {pending && <p role="status">{progressLabel(progress.at(-1) || { phase: 'request', step: 1 })} · {Math.max(0, Math.floor((now - started) / 1000))} с
+        {progress.at(-1)?.phase !== 'approval' && now - (progress.at(-1)?.time || started) >= 15000 && ' · Новых событий пока нет; запрос ожидает API или сервер.'}</p>}
+      {progress.length > 0 && <details><summary>Ход запроса ({progress.length})</summary><ol className="agent-progress">
+        {progress.map((item, index) => <li key={index}>{new Date(item.time).toLocaleTimeString()} · {progressLabel(item)}</li>)}
+      </ol></details>}
       <label>Задача<textarea rows={3} maxLength={16000} value={message} onChange={event => setMessage(event.target.value)}
         disabled={Boolean(pending)} placeholder="Например, предложи новое правило маршрутизации в Xray" /></label>
       {error && <p className="banner error" role="alert">{error}</p>}
@@ -111,7 +143,6 @@ export function AgentChat({ servers, initialServer, settings, proposals, close, 
         {pending ? <button type="button" onClick={() => api.cancelAgent().catch(problem => setError(problem.message))}>Отменить запрос</button> :
           <button className="primary" disabled={!message.trim() || disconnected}>Отправить</button>}
       </div>
-      {pending && <p role="status">Агент работает…</p>}
     </form>
   </Modal>;
 }

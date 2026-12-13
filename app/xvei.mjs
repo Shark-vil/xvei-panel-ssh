@@ -5,11 +5,13 @@ export const inboundKinds = ['vless-tls', 'vless-ws', 'vless-xhttp-reality', 'vl
   'vmess-ws', 'shadowsocks', 'hysteria2', 'naive', 'turnable', 'vless-xdns'];
 const portKinds = ['vless-xhttp-reality', 'shadowsocks', 'hysteria2', 'naive', 'turnable'];
 const managedModes = ['hysteria2', 'naive', 'turnable'];
+export const domainKinds = ['vless-tls', 'vless-ws', 'vless-xhttp-tls', 'trojan-tcp', 'trojan-ws', 'vmess-ws', 'naive'];
 const launcher = 'for bin in /usr/local/bin/xvei /usr/bin/xvei; do [ ! -x "$bin" ] || break; done; [ -x "$bin" ] || exit 127; real=$(readlink -f -- "$bin") && [ -f "$(dirname -- "$real")/lib/common.sh" ] || exit 127; ';
 
-function command(session, args, mutation = false, timeout = mutation ? 300000 : 25000) {
+function command(session, args, mutation = false, timeout = mutation ? 1000000 : 25000, openFirewall = false) {
   const script = launcher + (mutation
-    ? 'umask 077; exec 9>/run/xvei-panel-xvei.lock; flock -n 9 || { echo "На сервере уже выполняется операция XVEI." >&2; exit 1; }; exec "$bin" "$@"'
+    ? 'umask 077; exec 9>/run/xvei-panel-xvei.lock; flock -n 9 || { echo "На сервере уже выполняется операция XVEI." >&2; exit 1; }; ' +
+      (openFirewall ? 'export XVEI_OPEN_FIREWALL=1; ' : '') + 'exec "$bin" "$@"'
     : 'exec "$bin" "$@"');
   return checked(session, script, args, { sudo: true, timeout });
 }
@@ -22,7 +24,8 @@ export async function xveiCapabilities(session) {
     ['import json\nfrom pathlib import Path\np=Path("/usr/local/etc/xray/xvei-state.json")\ns=json.loads(p.read_text()) if p.is_file() else {}\nprint(json.dumps({"domain": bool(s.get("domain")), "owned": (s.get("owned") or {}).get("inbounds", {}), "existing": {k: {"tag": s[k].get("tag"), "mode": s[k].get("mode", "xray")} for k in ("hysteria2", "turnable", "naive") if isinstance(s.get(k), dict) and s[k].get("tag")}, "configured": p.is_file()}))'],
     { sudo: true });
   const state = metadata.code === 0 ? JSON.parse(metadata.stdout) : {};
-  return { ...state, inbound: Boolean(state.configured && /\bxvei add-inbound\b/.test(help)), vpn: /\bxvei vpn enable\b/.test(help),
+  return { ...state, inbound: /\bxvei add-inbound\b/.test(help), vpn: /\bxvei vpn enable\b/.test(help),
+    setup: /\bxvei init\s/.test(help), domainInput: /\[--domain D --email E\]/.test(help),
     xdns: help.includes('vless-xdns'), monitor: /\bxvei monitor\s/.test(help),
     checkUpdates: /\bxvei check-updates\s/.test(help), proxyUpdates: /\bxvei update-proxy\s/.test(help),
     vpnRouting: /\bxvei vpn route\s/.test(help) };
@@ -60,6 +63,12 @@ export function inboundArgs(form) {
     if (!['xray', 'native'].includes(form.mode)) throw new Error('Выберите режим маршрутизации.');
     args.push('--mode', form.mode);
   }
+  if (domainKinds.includes(kind) && form.domain) {
+    const domain = value(form.domain);
+    if (!/^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z][a-z0-9-]*$/i.test(domain)) throw new Error('Введите публичное DNS-имя.');
+    args.push('--domain', domain);
+    if (form.email) args.push('--email', value(form.email, 254));
+  }
   if (kind === 'vless-xdns') {
     args.push('--tunnel-domain', value(form.domain), '--nameserver', value(form.nameserver), '--public-ip', ipv4(form.publicIp));
     if (form.listen) args.push('--listen', ipv4(form.listen));
@@ -92,7 +101,22 @@ export function vpnArgs(action, form) {
 
 export async function runXvei(session, action, form = {}) {
   const capabilities = await xveiCapabilities(session);
+  if (action === 'install') {
+    if (capabilities && !capabilities.setup) throw new Error('Установленная версия XVEI не поддерживает настройку из панели. Обновите XVEI.');
+    if (!capabilities) return checked(session,
+      'umask 077; exec 9>/run/xvei-panel-xvei.lock; flock -n 9 || exit 1; ' +
+      'if ! command -v curl >/dev/null; then ' +
+      'if command -v apt-get >/dev/null; then apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq curl ca-certificates || exit 1; ' +
+      'elif command -v dnf >/dev/null; then dnf install -y curl ca-certificates || exit 1; ' +
+      'elif command -v yum >/dev/null; then yum install -y curl ca-certificates || exit 1; else exit 1; fi; fi; ' +
+      'tmp=$(mktemp) || exit 1; trap \'rm -f -- "$tmp"\' EXIT; ' +
+      'curl -fLSs --connect-timeout 15 --max-time 120 https://raw.githubusercontent.com/Shark-vil/xvei-xray-easy-install-script/master/xvei.sh -o "$tmp" && bash "$tmp" init',
+      [], { sudo: true, timeout: 1000000 });
+    return command(session, ['init'], true);
+  }
   if (!capabilities) throw new Error('На сервере не найден совместимый XVEI.');
+  if (action === 'apply') return command(session, ['apply'], true, undefined, form.openFirewall === true);
+  if (action === 'update-xvei') return command(session, ['self-update'], true);
   if (action === 'monitor' && capabilities.monitor) {
     // The monitor exits with code 1 when any health check fails.
     const result = await execute(session, launcher + 'exec "$bin" monitor', [], { sudo: true, timeout: 300000 });
@@ -109,9 +133,12 @@ export async function runXvei(session, action, form = {}) {
   }
   if (action === 'add-inbound') {
     if (!capabilities.inbound || (form.kind === 'vless-xdns' && !capabilities.xdns)) throw new Error('Обновите XVEI на сервере.');
-    if (['vless-tls', 'vless-xhttp-tls', 'naive'].includes(form.kind) && !capabilities.domain)
-      throw new Error('Для этого подключения сначала задайте домен в XVEI.');
-    await command(session, inboundArgs(form), true);
+    if (domainKinds.includes(form.kind) && !capabilities.domain && !form.domain)
+      throw new Error('Укажите домен в форме установки.');
+    if (form.domain && form.kind !== 'vless-xdns' && !capabilities.domainInput) throw new Error('Обновите XVEI для установки с доменом из панели.');
+    const args = inboundArgs(form);
+    if (!capabilities.configured && capabilities.setup) await command(session, ['init'], true);
+    await command(session, args, true, undefined, form.openFirewall === true);
     return;
   }
   if (action === 'inbound-mode') {
@@ -141,7 +168,7 @@ export async function runXvei(session, action, form = {}) {
   }
   if (action === 'route' && !capabilities.vpnRouting) throw new Error('Обновите XVEI на сервере.');
   const mutation = ['enable', 'port', 'disable', 'add-client', 'revoke-client', 'route'].includes(action);
-  const output = await command(session, vpnArgs(action, form), mutation, action === 'route' ? 1000000 : undefined);
+  const output = await command(session, vpnArgs(action, form), mutation, undefined, form.openFirewall === true);
   if (mutation) return;
   if (action === 'list') return output.trim().split(/\r?\n/).flatMap(line => {
     const match = /^([\w.-]+)\s+([0-9.]+)$/.exec(line);

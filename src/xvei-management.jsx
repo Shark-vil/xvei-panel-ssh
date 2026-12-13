@@ -14,14 +14,14 @@ const ciphers = ['2022-blake3-aes-128-gcm', '2022-blake3-aes-256-gcm', '2022-bla
   'aes-128-gcm', 'aes-256-gcm', 'chacha20-ietf-poly1305'];
 const vpnNames = { amneziawg: 'AmneziaWG', 'wireguard-wss': 'WireGuard over WSS' };
 const vpnRoutes = { direct: 'Напрямую', xray: 'Xray (SOCKS5)', warp: 'Cloudflare WARP', tor: 'Tor' };
-const titles = { 'add-inbound': 'Добавить подключение XVEI', 'inbound-mode': 'Маршрутизация службы', enable: 'Включить VPN',
+const titles = { install: 'Установить XVEI', apply: 'Применить / восстановить службы', 'update-xvei': 'Обновить XVEI', 'add-inbound': 'Установить подключение', 'inbound-mode': 'Маршрутизация службы', enable: 'Включить VPN',
   port: 'Изменить публичный порт', 'add-client': 'Добавить клиента', disable: 'Отключить VPN',
   'revoke-client': 'Отозвать клиента', config: 'Конфигурация клиента', link: 'Ссылка клиента', command: 'Команда wstunnel',
   'remove-inbound': 'Удалить подключение XVEI', 'inbound-links': 'Клиентские ссылки XVEI',
   monitor: 'Мониторинг XVEI', 'monitor-init': 'Создать настройки мониторинга',
   'check-updates': 'Проверка обновлений XVEI', 'update-proxy': 'Обновление службы', route: 'Исходящий маршрут VPN' };
 const reads = ['config', 'link', 'command', 'inbound-links', 'check-updates'];
-const withOutput = [...reads, 'monitor', 'monitor-init', 'update-proxy'];
+const withOutput = [...reads, 'monitor', 'monitor-init', 'update-proxy', 'install', 'apply', 'update-xvei'];
 
 export function XveiManagement({ id, capabilities, problem, services, hasDraft, onMutation, onBusy, report, serverLabel, proposal, dismissProposal }) {
   const [dialog, setDialog] = useState(null);
@@ -53,7 +53,7 @@ export function XveiManagement({ id, capabilities, problem, services, hasDraft, 
   function open(action, fields = {}, id = null) {
     setError('');
     setOutput('');
-    setForm(fields);
+    setForm({ openFirewall: true, ...fields });
     setProposalId(id);
     setDialog(action);
   }
@@ -86,7 +86,6 @@ export function XveiManagement({ id, capabilities, problem, services, hasDraft, 
     } finally { setBusy(false); if (!readOnly) onBusy(false); }
   }
 
-  if (!capabilities) return <p className="banner warning">{problem || 'Совместимый XVEI не обнаружен. Доступные службы можно настроить в их вкладках.'}</p>;
   const inbound = dialog === 'add-inbound';
   const kind = form.kind;
   return <div className="forms">
@@ -96,21 +95,28 @@ export function XveiManagement({ id, capabilities, problem, services, hasDraft, 
       }}>Проверить предложение AI · {titles[proposal.action]}</button>
     </div>}
     {error && !dialog && <p className="banner error" role="alert">{error}</p>}
-    {(capabilities.monitor || capabilities.checkUpdates || capabilities.proxyUpdates) && <section className="data-card">
+    {!capabilities && <section className="data-card"><h3>Установка служб</h3>
+      <p>{problem || 'Панель установит XVEI, после чего здесь можно выбрать протокол и заполнить настройки.'}</p>
+      <button className="primary" disabled={busy || Boolean(problem)} onClick={() => open('install')}>Установить XVEI</button>
+    </section>}
+    {capabilities && <>
+    <section className="data-card">
       <div className="section-toolbar"><h3>Обслуживание сервера</h3></div>
       <div className="inline">
+        <button disabled={busy} onClick={() => open('apply')}>Применить / восстановить службы</button>
+        <button disabled={busy} onClick={() => open('update-xvei')}>Обновить XVEI</button>
         {capabilities.monitor && <><button disabled={busy} onClick={() => open('monitor')}>Запустить мониторинг</button>
           <button disabled={busy} onClick={() => open('monitor-init')}>Создать настройки мониторинга</button></>}
         {capabilities.checkUpdates && <button disabled={busy} onClick={() => open('check-updates')}>Проверить обновления</button>}
         {capabilities.proxyUpdates && services.filter(service => ['warp', 'tor'].includes(service.kind)).map(service =>
           <button key={service.id} disabled={busy} onClick={() => open('update-proxy', service)}>Обновить {service.name}</button>)}
       </div>
-    </section>}
+    </section>
     <section className="data-card">
       <div className="section-toolbar"><h3><Cable size={17} />Подключения XVEI</h3>
         <button disabled={busy || !capabilities.inbound} onClick={() => open('add-inbound', { kind: 'vless-tls', mode: 'xray' })}><Plus size={16} />Добавить подключение</button>
       </div>
-      {!capabilities.inbound && <p className="muted">Для добавления подключений нужен настроенный XVEI.</p>}
+      {!capabilities.inbound && <p className="muted">Обновите XVEI для установки подключений из панели.</p>}
       {Object.entries(capabilities.owned || {}).map(([tag, kind]) => {
         const service = capabilities.existing?.[kind];
         return <div className="data-row" key={tag}>
@@ -152,6 +158,7 @@ export function XveiManagement({ id, capabilities, problem, services, hasDraft, 
         </div>}
       </div>)}
     </section>
+    </>}
     {dialog && (!proposalId || proposal?.id === proposalId) && <Modal title={titles[dialog]} wide={Boolean(output)}
       onClose={() => { if (!busy) { setDialog(null); setOutput(''); } }}>
       <form className="profile-form" onSubmit={event => {
@@ -160,6 +167,9 @@ export function XveiManagement({ id, capabilities, problem, services, hasDraft, 
       }}>
         <fieldset disabled={busy}>
           {proposalId && <p className="muted">{serverLabel} · Предложение AI</p>}
+          {dialog === 'install' && !output && <p>Установить XVEI с GitHub и подготовить зависимости? После установки выберите службу и задайте её параметры здесь. Существующий Xray будет принят под управление без замены конфигурации.</p>}
+          {dialog === 'apply' && !output && <p>Повторить применение сохранённых настроек, проверить конфигурации и запустить службы? Активные службы могут быть перезапущены.</p>}
+          {dialog === 'update-xvei' && !output && <p>Загрузить текущую версию XVEI с GitHub? После обновления возможности сервера будут перечитаны.</p>}
           {inbound && <>
             <label>Тип подключения<select value={kind} onChange={event => {
               const next = event.target.value;
@@ -173,6 +183,10 @@ export function XveiManagement({ id, capabilities, problem, services, hasDraft, 
             {kind === 'shadowsocks' && <label>Шифр<select value={form.method} onChange={field('method')}>
               {[...new Set([...ciphers, form.method].filter(Boolean))].map(cipher => <option key={cipher}>{cipher}</option>)}</select></label>}
             {['hysteria2', 'naive', 'turnable'].includes(kind) && modeInput}
+            {['vless-tls', 'vless-ws', 'vless-xhttp-tls', 'trojan-tcp', 'trojan-ws', 'vmess-ws', 'naive'].includes(kind) && !capabilities.domain && <>
+              <label>Домен сервера<input required value={form.domain || ''} onChange={field('domain')} placeholder="vpn.example.com" /></label>
+              <label>Email для Let's Encrypt<input type="email" value={form.email || ''} onChange={field('email')} placeholder="admin@ваш-домен" /></label>
+            </>}
             {kind === 'vless-xdns' && <>
               <label>Делегируемый поддомен<input value={form.domain || ''} onChange={field('domain')} required /></label>
               <label>Имя DNS-сервера<input value={form.nameserver || ''} onChange={field('nameserver')} required /></label>
@@ -191,6 +205,8 @@ export function XveiManagement({ id, capabilities, problem, services, hasDraft, 
             <p className="muted">XVEI настроит VPN на этом сервере.</p>
           </>}
           {dialog === 'add-client' && <label>Имя клиента<input required value={form.client || ''} onChange={field('client')} /></label>}
+          {(inbound || dialog === 'enable' || dialog === 'apply') && <label className="check"><input type="checkbox" checked={form.openFirewall === true}
+            onChange={event => setForm(previous => ({ ...previous, openFirewall: event.target.checked }))} />Открыть необходимые порты в активном файрволе</label>}
           {dialog === 'disable' && <p>Отключить {vpnNames[kind]} и отозвать всех его клиентов?</p>}
           {dialog === 'revoke-client' && <p>Отозвать клиента «{form.client}»?</p>}
           {dialog === 'port' && <p className="muted">После изменения порта экспортируйте клиентские профили заново.</p>}

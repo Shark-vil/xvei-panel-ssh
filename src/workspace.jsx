@@ -87,7 +87,7 @@ export function Workspace({ profile, dark, report, visible, connected, markDirty
       <button className={screen === 'overview' ? 'active' : ''} disabled={xveiBusy} onClick={() => setScreen('overview')}><Activity size={17} />Обзор</button>
       {services.map(service => { const Icon = icons[service.kind]; return <button key={service.id} className={screen === service.id ? 'active' : ''}
         title={service.label} disabled={xveiBusy} onClick={() => open(service)}><Icon size={16} />{service.name}{services.filter(item => item.kind === service.kind).length > 1 && <small>{service.label}</small>}</button>; })}
-      {(capabilities || xveiError) && <button className={screen === 'xvei' ? 'active' : ''} onClick={() => setScreen('xvei')}><Cable size={17} />XVEI</button>}
+      <button className={screen === 'xvei' ? 'active' : ''} onClick={() => setScreen('xvei')}><Cable size={17} />Установка / XVEI</button>
       <button className={screen === 'ufw' ? 'active' : ''} onClick={() => setScreen('ufw')}><Lock size={16} />UFW</button>
       <button className={screen === 'socks' ? 'active' : ''} onClick={() => { setWithSocksTests(true); setScreen('socks'); }}><Activity size={16} />Тесты SOCKS</button>
       <button disabled={xveiBusy} className={screen === 'ssh' ? 'active terminal-tab' : 'terminal-tab'} onClick={() => { setWithTerminal(true); setScreen('ssh'); }}><SquareTerminal size={17} />SSH</button>
@@ -104,7 +104,7 @@ export function Workspace({ profile, dark, report, visible, connected, markDirty
     </section>}
     <div hidden={screen !== 'overview'}>
       <div className="section-toolbar"><div className="section-title"><h2>Службы</h2><span className="count">{services.length}</span></div>
-        {capabilities?.inbound && <button className="primary" onClick={() => setScreen('xvei')}><Plus size={16} />Добавить службу</button>}
+        <button className="primary" onClick={() => setScreen('xvei')}><Plus size={16} />Установить / добавить службу</button>
       </div>
       {services.length ? <div className="service-grid">
         {services.map(service => {
@@ -115,8 +115,8 @@ export function Workspace({ profile, dark, report, visible, connected, markDirty
             <span className="card-bottom"><span>{service.runtime === 'systemd' ? 'systemd' : 'Docker'}{service.readOnly && <Lock size={13} />}</span><ArrowRight size={17} /></span>
           </button>;
         })}
-      </div> : <div className="blank compact"><Server size={29} /><h2>{loading ? 'Поиск служб…' : 'Поддерживаемые службы не найдены'}</h2><p>{scanned ? 'Проверьте установку служб и права root или sudo. Можно открыть SSH-терминал.' : 'Панель проверяет службы на сервере.'}</p>
-        {!loading && <button onClick={() => { setWithTerminal(true); setScreen('ssh'); }}><SquareTerminal size={16} />SSH</button>}</div>}
+      </div> : <div className="blank compact"><Server size={29} /><h2>{loading ? 'Поиск служб…' : 'Поддерживаемые службы не найдены'}</h2><p>{scanned ? 'Выберите службу: панель установит компоненты и применит настройки через XVEI.' : 'Панель проверяет службы на сервере.'}</p>
+        {!loading && <button onClick={() => setScreen('xvei')}><Plus size={16} />Установить службу</button>}</div>}
     </div>
     {services.filter(service => visited.includes(service.id)).map(service =>
       <div key={service.id} hidden={screen !== service.id}>

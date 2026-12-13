@@ -1,8 +1,9 @@
 import { readFile } from 'node:fs/promises';
 import { inspectConfig } from './config.mjs';
 import { discover, remoteConfig, serviceLogs } from './services.mjs';
-import { inboundArgs, inboundKinds, runXvei, vpnArgs, xveiCapabilities } from './xvei.mjs';
+import { domainKinds, inboundArgs, inboundKinds, runXvei, vpnArgs, xveiCapabilities } from './xvei.mjs';
 import { firewall } from './ufw.mjs';
+import { execute } from './ssh.mjs';
 
 export const skill = await readFile(new URL('./agent-skill.md', import.meta.url), 'utf8');
 const maxConfigSize = 1024 * 1024;
@@ -13,19 +14,25 @@ const object = (properties, required = Object.keys(properties)) =>
 const server = { serverId: str() };
 const service = { ...server, serviceId: str() };
 const vpnActions = {
-  enable: ['kind', 'port', 'host', 'email'], port: ['kind', 'port'], route: ['kind', 'route', 'socksPort'],
+  enable: ['kind', 'port', 'host', 'email', 'openFirewall'], port: ['kind', 'port'], route: ['kind', 'route', 'socksPort'],
   disable: ['kind'], 'add-client': ['kind', 'client'], 'revoke-client': ['kind', 'client']
 };
 const xveiFields = {
-  'add-inbound': ['kind', 'tag', 'port', 'dest', 'method', 'mode', 'domain', 'nameserver', 'publicIp', 'listen'],
+  install: [],
+  apply: ['openFirewall'], 'update-xvei': [],
+  'add-inbound': ['kind', 'tag', 'port', 'dest', 'method', 'mode', 'domain', 'email', 'nameserver', 'publicIp', 'listen', 'openFirewall'],
   'inbound-mode': ['tag', 'mode'], 'remove-inbound': ['tag'], ...vpnActions
 };
 const xveiProperties = Object.fromEntries([...new Set(Object.values(xveiFields).flat())].map(key => [key, str(1024)]));
 Object.assign(xveiProperties, {
+  openFirewall: { type: 'boolean' },
   kind: oneOf(...inboundKinds, 'amneziawg', 'wireguard-wss'),
   mode: oneOf('xray', 'native'), route: oneOf('direct', 'xray', 'warp', 'tor')
 });
 const definitions = [
+  ['run_ssh_command', 'Выполнить SSH-команду с root/sudo после отдельного подтверждения точного текста оператором. Вывод возвращается агенту. В режиме просмотра недоступно.', object({
+    ...server, command: { ...str(16000), pattern: '\\S' }
+  }), true],
   ['list_servers', 'Список подключённых профилей с названием и ID.', object({})],
   ['list_services', 'Обнаруженные службы, их статус, путь к конфигу, формат и ограничения.', object(server)],
   ['read_config', 'Прочитать обнаруженный конфиг и получить baseHash. Может потребоваться согласие оператора.', object(service)],
@@ -44,10 +51,11 @@ const definitions = [
   ['firewall_status', 'Состояние и правила UFW. Изменения вносятся во вкладке UFW.', object(server)]
 ];
 export const agentTools = definitions.map(([name, description, inputSchema, proposal]) => ({
-  name, description, inputSchema, annotations: { readOnlyHint: !proposal, openWorldHint: false }
+  name, description, inputSchema, annotations: { readOnlyHint: !proposal, openWorldHint: name === 'run_ssh_command' }
 }));
 
 function valid(schema, value) {
+  if (schema.type === 'boolean') return typeof value === 'boolean';
   if (schema.type === 'string') return typeof value === 'string' && !value.includes('\0') &&
     (schema.maxLength === undefined || value.length <= schema.maxLength) &&
     (!schema.enum || schema.enum.includes(value)) && (!schema.pattern || new RegExp(schema.pattern).test(value));
@@ -96,12 +104,27 @@ export function createToolRunner({ servers, sessionFor, propose, allowRead, getM
       if (mode !== getMode()) throw new Error('Режим разрешений изменился. Повторите запрос.');
       if (!list && session !== sessionFor(args.serverId)) throw new Error('Подключение изменилось. Повторите запрос.');
     };
-    if (mode === 'ask' && !sensitive && !await approve(context, name, [target?.label, args.serviceId, args.action].filter(Boolean).join(' · '))) {
+    if (mode === 'ask' && !sensitive && name !== 'run_ssh_command' && !await approve(context, name, [target?.label, args.serviceId, args.action].filter(Boolean).join(' · '))) {
       throw new Error('Вызов инструмента отклонён оператором.');
     }
     check();
     if (list) return visible;
     const result = await (async () => {
+      if (name === 'run_ssh_command') {
+        if (context.serverId !== undefined && !context.allowData) throw new Error('Разрешите передачу данных сервера для вывода SSH-команды.');
+        if (!await approve?.(context, name, target.label + ' · root/sudo\nВывод будет передан агенту.\n\n' + args.command)) {
+          throw new Error('Вызов инструмента отклонён оператором.');
+        }
+        check();
+        const operation = (session.operations || Promise.resolve()).catch(() => {}).then(async () => {
+          check();
+          return execute(session, args.command, [], { sudo: true, timeout: 120000, signal: context.signal });
+        });
+        session.operations = operation;
+        const result = await operation;
+        return { code: result.code, signal: result.signal, stdout: result.stdout.slice(-16000), stderr: result.stderr.slice(-16000),
+          truncated: result.stdout.length > 16000 || result.stderr.length > 16000 };
+      }
       if (name === 'firewall_status') {
         const { available, active, status, rules, excluded, suggestions } = await remote(firewall(session, 'status'), 'Не удалось прочитать состояние UFW.');
         return { available, active, status: status.slice(0, 16000), rules: rules.slice(0, 100), excluded, suggestions };
@@ -112,9 +135,11 @@ export function createToolRunner({ servers, sessionFor, propose, allowRead, getM
           const vpn = xvei?.vpn ? await remote(runXvei(session, 'vpn-summary'), 'Не удалось прочитать состояние VPN.') : [];
           return { xvei, vpn };
         }
-        if (!xvei) throw new Error('Совместимый XVEI не обнаружен.');
         const { action, form } = args;
         if (Object.keys(form).some(key => !xveiFields[action].includes(key))) throw new Error('В форме есть лишние поля.');
+        if (action === 'install') return propose(args.serverId, { kind: 'xvei', action, form });
+        if (!xvei) throw new Error('Совместимый XVEI не обнаружен. Предложите install через propose_xvei_action.');
+        if (action === 'apply' || action === 'update-xvei') return propose(args.serverId, { kind: 'xvei', action, form });
         if (Object.hasOwn(vpnActions, action)) {
           if (!xvei.vpn || (action === 'route' && !xvei.vpnRouting)) throw new Error('Операция VPN недоступна.');
           if (form.email && form.kind !== 'wireguard-wss') throw new Error('Email доступен для WireGuard over WSS.');
@@ -122,7 +147,7 @@ export function createToolRunner({ servers, sessionFor, propose, allowRead, getM
         } else {
           if (!xvei.inbound || (form.kind === 'vless-xdns' && !xvei.xdns)) throw new Error('Операция подключения недоступна.');
           if (action === 'add-inbound') {
-            if (['vless-tls', 'vless-xhttp-tls', 'naive'].includes(form.kind) && !xvei.domain) throw new Error('Сначала задайте домен в XVEI.');
+            if (domainKinds.includes(form.kind) && !xvei.domain && !form.domain) throw new Error('Укажите домен в форме установки.');
             inboundArgs(form);
           } else if (action === 'inbound-mode') {
             if (!form.mode || !Object.values(xvei.existing || {}).some(item => item.tag === form.tag)) throw new Error('Режим недоступен.');

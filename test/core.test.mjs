@@ -33,6 +33,9 @@ test('XVEI VPN and tunnel arguments contain all parameters for noninteractive se
   assert.throws(() => vpnArgs('route', { kind: 'amneziawg', route: 'xray', socksPort: 65536 }));
   assert.deepEqual(inboundArgs({ kind: 'hysteria2', port: '443', mode: 'native' }),
     ['add-inbound', 'hysteria2', '--port', '443', '--mode', 'native']);
+  assert.deepEqual(inboundArgs({ kind: 'naive', port: '8443', mode: 'native', domain: 'vpn.example.org', email: 'admin@example.org' }),
+    ['add-inbound', 'naive', '--port', '8443', '--mode', 'native', '--domain', 'vpn.example.org', '--email', 'admin@example.org']);
+  assert.throws(() => inboundArgs({ kind: 'naive', port: '8443', mode: 'native', domain: 'bad;host' }));
   assert.throws(() => inboundArgs({ kind: 'vless-xdns', domain: 't.example.org', nameserver: 'ns.example.org' }));
   assert.doesNotThrow(() => inspectConfig('ini', '[Interface]\nPrivateKey = test\n[Peer]\nAllowedIPs=10.0.0.2/32'));
   assert.throws(() => inspectConfig('ini', '[Peer]\nAllowedIPs=10.0.0.2/32'));

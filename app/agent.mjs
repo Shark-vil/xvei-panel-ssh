@@ -21,6 +21,7 @@ export function setupAgent({ handle, emit, getWindow, servers, sessionFor, canSt
     if (!window || approval || context.signal?.aborted) return false;
     const pending = new AbortController();
     approval = pending;
+    context.progress?.({ phase: 'approval' });
     try {
       const { response } = await dialog.showMessageBox(window, {
         title: 'Разрешение для AI агента', type: 'question',
@@ -30,7 +31,7 @@ export function setupAgent({ handle, emit, getWindow, servers, sessionFor, canSt
       const allowed = response === 1 && !pending.signal.aborted && !context.signal?.aborted;
       if (!allowed && context.serverId !== undefined) context.declined = true;
       return allowed;
-    } finally { approval = undefined; }
+    } finally { approval = undefined; context.progress?.({ phase: 'resume' }); }
   }
   const run = createToolRunner({
     servers, sessionFor,
@@ -100,7 +101,8 @@ export function setupAgent({ handle, emit, getWindow, servers, sessionFor, canSt
     active = controller;
     const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(180000)]);
     const snapshot = settings;
-    const context = { serverId, signal, allowData: allowData === true, check() {
+    const context = { serverId, signal, allowData: allowData === true,
+      progress(update) { if (active === controller) emit('agent:progress', update); }, check() {
       if (signal.aborted) throw new Error('Запрос отменён или истекло время ожидания.');
       if (target && sessionFor(serverId) !== target) throw new Error('Подключение к серверу изменилось.');
     } };

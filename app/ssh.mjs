@@ -47,7 +47,7 @@ export async function connect(profile, credentials, trusted, onEnd) {
 
 const maxOutput = 3 * 1024 * 1024;
 
-export function execute(session, script, args = [], { sudo = false, input, timeout = 25000, binaryLimit = 0 } = {}) {
+export function execute(session, script, args = [], { sudo = false, input, timeout = 25000, binaryLimit = 0, signal } = {}) {
   const prompt = '__sudo_' + randomBytes(12).toString('hex') + '__';
   const readyMarker = '__input_' + randomBytes(12).toString('hex') + '__';
   const command = ['sh', '-c', input === undefined
@@ -62,6 +62,7 @@ export function execute(session, script, args = [], { sudo = false, input, timeo
       if (finished) return;
       finished = true;
       clearTimeout(timer);
+      signal?.removeEventListener('abort', abort);
       if (error) reject(error);
       else resolve(output);
     };
@@ -70,6 +71,13 @@ export function execute(session, script, args = [], { sudo = false, input, timeo
       stream?.signal('TERM');
       stream?.close();
     }, timeout);
+    const abort = () => {
+      finish(new Error('SSH-команда отменена. Обновите состояние сервера перед повтором.'));
+      stream?.signal('TERM');
+      stream?.close();
+    };
+    signal?.addEventListener('abort', abort, { once: true });
+    if (signal?.aborted) { abort(); return; }
     session.client.exec(prefix + command, (failure, channel) => {
       if (failure) return finish(failure);
       if (finished) return channel.close();
