@@ -1,11 +1,13 @@
 import React, { lazy, Suspense, useMemo, useState } from 'react';
 import { Copy, Globe2, Pencil, Plus, Route, Trash2, Users } from 'lucide-react';
 import JSON5 from 'json5';
-import { applyEdits, findNodeAtLocation, modify, parse as parseJsonc, parseTree } from 'jsonc-parser';
+import { applyEdits, modify, parse as parseJsonc } from 'jsonc-parser';
 import { inspectConfig } from '../app/config.mjs';
 import { Modal } from './dialogs.jsx';
 import { QrCode } from './qr-code.jsx';
 import { XrayInput } from './xray-input.jsx';
+import { addressInput, clientEndpoint, clientLink } from './xray-links.mjs';
+import { readRawNode, replaceRawNode } from './xray-form-json.mjs';
 import { xrayValues } from './xray-assist.mjs';
 
 const Editor = lazy(() => import('./editor.jsx').then(module => ({ default: module.Editor })));
@@ -62,70 +64,6 @@ function newInbound(form, tag, port) {
   return { ...inbound, streamSettings: stream };
 }
 
-function addressInput(value) {
-  const netloc = value.trim().includes(':') && !value.startsWith('[') ? '[' + value.trim() + ']' : value.trim();
-  if (!netloc || !/^[a-z0-9._:\[\]-]+$/i.test(netloc)) throw new Error('Введите доменное имя или IP-адрес.');
-  return netloc;
-}
-
-async function realityPublicKey(settings) {
-  if (settings.publicKey || settings.password) return settings.publicKey || settings.password;
-  if (!/^[\w-]{43}=?$/.test(settings.privateKey || '')) throw new Error('В конфигурации REALITY отсутствует ключ.');
-  const raw = Uint8Array.from(atob(settings.privateKey.replaceAll('-', '+').replaceAll('_', '/')), character => character.charCodeAt(0));
-  const key = await crypto.subtle.importKey('pkcs8',
-    new Uint8Array([0x30, 0x2e, 2, 1, 0, 0x30, 5, 6, 3, 0x2b, 0x65, 0x6e, 4, 0x22, 4, 0x20, ...raw]),
-    'X25519', true, ['deriveBits']);
-  return (await crypto.subtle.exportKey('jwk', key)).x;
-}
-
-export async function clientLink(inbound, client, hostname, publicPort) {
-  if (!['vless', 'trojan', 'vmess'].includes(inbound.protocol)) throw new Error('Для этого протокола ссылка здесь недоступна.');
-  const stream = inbound.streamSettings || {};
-  const security = stream.security || 'none';
-  const network = stream.network || 'tcp';
-  const name = client.email || inbound.tag || inbound.protocol;
-  const host = addressInput(hostname);
-  const port = Number(publicPort);
-  if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error('Введите публичный порт от 1 до 65535.');
-  const query = new URLSearchParams({ security, type: network === 'raw' ? 'tcp' : network });
-  if (client.flow) query.set('flow', client.flow);
-  if (security === 'tls') {
-    const sni = stream.tlsSettings?.serverName || (host.startsWith('[') ? '' : host);
-    if (sni) query.set('sni', sni);
-  }
-  if (security === 'reality') {
-    const reality = stream.realitySettings || {};
-    const publicKey = await realityPublicKey(reality);
-    query.set('pbk', publicKey);
-    query.set('fp', 'chrome');
-    if (reality.serverNames?.[0]) query.set('sni', reality.serverNames[0]);
-    if (reality.shortIds?.[0]) query.set('sid', reality.shortIds[0]);
-  }
-  const settings = stream[network + 'Settings'] || {};
-  if (settings.path) query.set('path', settings.path);
-  if (settings.host || settings.headers?.Host) query.set('host', settings.host || settings.headers.Host);
-  if (settings.serviceName) query.set('serviceName', settings.serviceName);
-  if (settings.mode) query.set('mode', settings.mode);
-  if (inbound.protocol === 'vmess') {
-    const payload = { v: '2', ps: name, add: host.replace(/^\[|\]$/g, ''), port: String(port), id: client.id,
-      aid: '0', scy: 'auto', net: query.get('type'), type: 'none', host: query.get('host') || '',
-      path: query.get('path') || query.get('serviceName') || '', tls: security === 'tls' ? 'tls' : '', sni: query.get('sni') || '' };
-    if (!client.id || security === 'reality') throw new Error('Ссылка для этого профиля VMess недоступна.');
-    const encoded = Array.from(new TextEncoder().encode(JSON.stringify(payload)), byte => String.fromCharCode(byte)).join('');
-    return 'vmess://' + btoa(encoded);
-  }
-  const credential = inbound.protocol === 'trojan' ? client.password : client.id;
-  if (!credential) throw new Error('В конфигурации пользователя нет данных доступа.');
-  if (inbound.protocol === 'vless') {
-    if (inbound.settings?.decryption && inbound.settings.decryption !== 'none') {
-      throw new Error('Для этого подключения VLESS заполните параметры шифрования в клиентском профиле вручную.');
-    }
-    query.set('encryption', 'none');
-  }
-  return inbound.protocol + '://' + encodeURIComponent(credential) + '@' + host + ':' + port +
-    '?' + query + '#' + encodeURIComponent(name);
-}
-
 function changeNode(text, path, value) {
   const errors = [];
   parseJsonc(text, errors, { allowTrailingComma: true });
@@ -135,13 +73,6 @@ function changeNode(text, path, value) {
 
 function appendNode(text, path, values, value) {
   return values === undefined ? changeNode(text, path, [value]) : changeNode(text, [...path, -1], value);
-}
-
-const rawNode = (text, path) => findNodeAtLocation(parseTree(text, [], { allowTrailingComma: true }), path);
-function replaceRawNode(text, path, raw) {
-  const node = rawNode(text, path);
-  if (!node) throw new Error('Объект не найден в черновике.');
-  return text.slice(0, node.offset) + raw.trim() + text.slice(node.offset + node.length);
 }
 
 function requireTag(tag, existing) {
@@ -202,8 +133,7 @@ export function XrayForms({ text, update, disabled, report, owned = {}, dark, ge
   const write = name => value => setForm(previous => ({ ...previous, [name]: value }));
   const deleteNode = (path, label) => open('remove', { path, label });
   const editNode = (path, label, original) => {
-    const node = rawNode(text, path);
-    const raw = node ? text.slice(node.offset, node.offset + node.length) : JSON.stringify(original ?? {}, null, 2);
+    const raw = readRawNode(text, path) ?? JSON.stringify(original ?? {}, null, 2);
     open('edit', { path, label, original, raw }, { object: raw, changes: {} });
   };
   const editButton = (path, label, object) => <button type="button" className="icon-button" disabled={disabled}
@@ -214,7 +144,7 @@ export function XrayForms({ text, update, disabled, report, owned = {}, dark, ge
     event.preventDefault();
     try {
       if (dialog.kind === 'link') {
-        const link = await clientLink(inbounds[dialog.index], dialog.client, form.host, form.port);
+        const link = await clientLink(dialog.endpoint.inbound, dialog.client, form.host, form.port);
         await window.panel.copy(link);
         setForm(previous => ({ ...previous, connectionLink: link }));
         report('Ссылка скопирована', 'success');
@@ -313,7 +243,12 @@ export function XrayForms({ text, update, disabled, report, owned = {}, dark, ge
           {list(inbound.settings?.clients).map((client, clientIndex) => <div key={clientIndex} className="data-row"><Users size={15} /><span>{client.email || 'Пользователь ' + (clientIndex + 1)}</span>
             {editButton(['inbounds', index, 'settings', 'clients', clientIndex], client.email || 'пользователя', client)}
             <button type="button" className="icon-button" title="Копировать ссылку" aria-label="Копировать ссылку"
-              onClick={() => open('link', { index, client }, { port: Number.isInteger(inbound.port) ? inbound.port : 443 })}><Copy size={15} /></button>
+              onClick={() => {
+                try {
+                  const endpoint = clientEndpoint(inbound, inbounds);
+                  open('link', { client, endpoint }, { host: endpoint.host, port: endpoint.port });
+                } catch (error) { report(error.message, 'error'); }
+              }}><Copy size={15} /></button>
             <button type="button" className="icon-button danger-text" disabled={disabled} title="Удалить пользователя" aria-label="Удалить пользователя" onClick={() => deleteNode(['inbounds', index, 'settings', 'clients', clientIndex], client.email || 'Пользователь')}><Trash2 size={15} /></button></div>)}
           <div className="inline">
             <button disabled={disabled} onClick={() => editNode(['inbounds', index], defaultTag(inbound, index), inbound)}><Pencil size={15} />Редактировать вход</button>
@@ -394,7 +329,7 @@ export function XrayForms({ text, update, disabled, report, owned = {}, dark, ge
               value={value} multiline={rowLists.has(key) || dialog.path[0] === 'routing' && key === 'protocol'} password={key === 'password'}
               onChange={next => setForm(previous => ({ ...previous, changes: { ...previous.changes, [key]: next } }))} />;
           })}</div>
-          <details><summary>Расширенные параметры JSON</summary>{objectEditor(dialog.path)}</details>
+          <details key={JSON.stringify(dialog.path)}><summary>Расширенные параметры JSON (весь объект)</summary>{objectEditor(dialog.path)}</details>
         </>}
         {dialog.kind === 'custom' && objectEditor([dialog.section, list(data[dialog.section]).length])}
         {dialog.kind === 'outbound' && ['socks', 'http'].includes(form.protocol) && <>
