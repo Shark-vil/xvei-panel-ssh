@@ -52,10 +52,9 @@ function unitService(props, kind, external) {
     : kind === 'naive' && !file.endsWith('.json') ? 'caddyfile' : kind === 'xray' || kind === 'xdns' ? 'json5' : 'json';
   const caddyAdapter = /(?:^|\s)--adapter(?:=|\s+)(\S+)/.exec(args || '')?.[1];
   let reason = '';
-  if (external && kind !== 'xray') reason = 'Конфигурацию или службу обновляет внешний инструмент.';
   if (external && kind === 'xray' && target === 'xray.service') reason = 'Обнаружена внешняя панель, которая обновляет Xray.';
   if (!file || !isPath(bin) || !isPath(workingDir === '/' ? '/root' : workingDir) || props.DynamicUser === 'yes' ||
-      (kind === 'naive' && (caddyAdapter ? caddyAdapter !== 'caddyfile' : format === 'caddyfile'))) {
+      (kind === 'naive' && caddyAdapter && caddyAdapter !== 'caddyfile')) {
     reason ||= 'Для управления конфигом нужен один абсолютный путь в ExecStart и поддерживаемый способ запуска.';
   }
   return { id: 'unit:' + target, kind, name: serviceNames[kind], target, file, bin, workingDir, user: props.User || 'root',
