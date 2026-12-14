@@ -1,13 +1,16 @@
+import { isIPv4 } from 'node:net';
 import { checked, execute } from './ssh.mjs';
 import { realityTarget } from './reality.mjs';
+import { dnsKinds, inboundAvailable } from './xvei-kinds.mjs';
 
-const modes = ['amneziawg', 'wireguard-wss'];
+const modes = ['amneziawg', 'wireguard', 'wireguard-wss'];
 const realityKinds = ['vless-tcp-reality', 'vless-xhttp-reality'];
 export const inboundKinds = ['vless-tls', 'vless-ws', ...realityKinds, 'vless-xhttp-tls', 'trojan-tcp', 'trojan-ws',
-  'vmess-ws', 'shadowsocks', 'hysteria2', 'naive', 'turnable', 'vless-xdns'];
+  'vmess-ws', 'shadowsocks', 'hysteria2', 'naive', 'turnable', ...dnsKinds, 'socks-local', 'https-proxy', 'masque'];
+const optionalPorts = ['socks-local', 'https-proxy', 'masque'];
 const portKinds = [...realityKinds, 'shadowsocks', 'hysteria2', 'naive', 'turnable'];
 const managedModes = ['hysteria2', 'naive', 'turnable'];
-export const domainKinds = ['vless-tls', 'vless-ws', 'vless-xhttp-tls', 'trojan-tcp', 'trojan-ws', 'vmess-ws', 'naive'];
+export const domainKinds = ['vless-tls', 'vless-ws', 'vless-xhttp-tls', 'trojan-tcp', 'trojan-ws', 'vmess-ws', 'naive', 'https-proxy', 'masque'];
 const launcher = 'for bin in /usr/local/bin/xvei /usr/bin/xvei; do [ ! -x "$bin" ] || break; done; [ -x "$bin" ] || exit 127; real=$(readlink -f -- "$bin") && [ -f "$(dirname -- "$real")/lib/common.sh" ] || exit 127; ';
 
 function command(session, args, mutation = false, timeout = mutation ? 1000000 : 25000, openFirewall = false) {
@@ -30,6 +33,10 @@ export async function xveiCapabilities(session) {
     setup: /\bxvei init\s/.test(help), domainInput: /\[--domain D --email E\]/.test(help),
     tcpReality: help.includes('vless-tcp-reality'), clientLink: help.includes('xvei client link '),
     xdns: help.includes('vless-xdns'), clients: /\bxvei client list/.test(help), monitor: /\bxvei monitor\s/.test(help),
+    vaydns: /\bxvei vaydns \[status \| profile\]/.test(help),
+    socksLocal: help.includes('socks-local'), httpsProxy: help.includes('https-proxy'),
+    masque: /\bhttps-proxy masque vaydns\b/.test(help),
+    wireguard: help.includes('<amneziawg|wireguard|wireguard-wss>'),
     checkUpdates: /\bxvei check-updates\s/.test(help), proxyUpdates: /\bxvei update-proxy\s/.test(help),
     vpnRouting: /\bxvei vpn route\s/.test(help) };
 }
@@ -60,6 +67,7 @@ export function inboundArgs(form) {
   const args = ['add-inbound', kind];
   if (form.tag) args.push('--tag', tag(form.tag));
   if (portKinds.includes(kind)) args.push('--port', port(form.port));
+  if (optionalPorts.includes(kind) && form.port) args.push('--port', port(form.port));
   if (realityKinds.includes(kind)) args.push('--dest', realityTarget(form.dest).target);
   if (kind === 'turnable') args.push('--dest', value(form.dest, 1024));
   if (kind === 'shadowsocks') args.push('--method', value(form.method, 64));
@@ -73,9 +81,16 @@ export function inboundArgs(form) {
     args.push('--domain', domain);
     if (form.email) args.push('--email', value(form.email, 254));
   }
-  if (kind === 'vless-xdns') {
-    args.push('--tunnel-domain', value(form.domain), '--nameserver', value(form.nameserver), '--public-ip', ipv4(form.publicIp));
+  if (dnsKinds.includes(kind)) {
+    args.push('--tunnel-domain', value(form.domain));
+    if (kind === 'vless-xdns' || form.nameserver) args.push('--nameserver', value(form.nameserver));
+    args.push('--public-ip', ipv4(form.publicIp));
     if (form.listen) args.push('--listen', ipv4(form.listen));
+  }
+  if (kind === 'vaydns') {
+    if (!['dnstt', 'vaydns'].includes(form.dnsMode || 'dnstt')) throw new Error('Выберите режим DNS-туннеля.');
+    args.push('--dns-mode', form.dnsMode || 'dnstt');
+    if (form.sshPort) args.push('--ssh-port', port(form.sshPort));
   }
   return args;
 }
@@ -85,7 +100,8 @@ export function vpnArgs(action, form) {
   if (!modes.includes(kind)) throw new Error('Режим VPN не поддерживается.');
   const args = ['vpn', action, kind];
   if (action === 'enable') {
-    args.push('--port', port(form.port), '--host', value(form.host));
+    if (kind !== 'wireguard' || form.port) args.push('--port', port(form.port));
+    args.push('--host', value(form.host));
     if (form.email) args.push('--email', value(form.email, 254));
   } else if (action === 'port') args.push(port(form.port));
   else if (action === 'route') {
@@ -153,13 +169,25 @@ export async function runXvei(session, action, form = {}) {
   }
   if (action === 'add-inbound') {
     if (form.kind === 'vless-tcp-reality' && !capabilities.tcpReality) throw new Error('Обновите XVEI для TCP REALITY с Vision.');
-    if (!capabilities.inbound || (form.kind === 'vless-xdns' && !capabilities.xdns)) throw new Error('Обновите XVEI на сервере.');
+    if (!capabilities.inbound || !inboundAvailable(capabilities, form.kind)) throw new Error('Обновите XVEI на сервере.');
     if (domainKinds.includes(form.kind) && !capabilities.domain && !form.domain)
       throw new Error('Укажите домен в форме установки.');
     if (form.domain && domainKinds.includes(form.kind) && !capabilities.domainInput) throw new Error('Обновите XVEI для установки с доменом из панели.');
     const args = inboundArgs(form);
+    if (form.kind === 'vless-xdns' && !form.listen) {
+      const addresses = await execute(session,
+        'interfaces=$(ip -4 -o addr show up scope global) || exit; printf "%s\\n" "$interfaces" | awk \'{split($4, address, "/"); print address[1]}\'');
+      const local = [...new Set(addresses.stdout.split(/\s+/).filter(isIPv4))];
+      const publicIp = form.publicIp.trim();
+      // shortcut: infer only an exact match or a single address, require manual selection on ambiguous hosts.
+      const listen = local.includes(publicIp) ? publicIp : local.length === 1 ? local[0] : '';
+      if (addresses.code !== 0 || addresses.signal || !listen)
+        throw new Error('Не удалось однозначно определить адрес для UDP 53. Укажите IPv4 сетевого интерфейса вручную.');
+      args.push('--listen', listen);
+    }
     if (!capabilities.configured && capabilities.setup) await command(session, ['init'], true);
     await command(session, args, true, undefined, form.openFirewall === true);
+    if (form.kind === 'vaydns') return command(session, ['vaydns', 'profile']);
     return;
   }
   if (action === 'inbound-mode') {
@@ -170,15 +198,20 @@ export async function runXvei(session, action, form = {}) {
   }
   if (action === 'remove-inbound' || action === 'inbound-links') {
     if (!capabilities.inbound || !Object.hasOwn(capabilities.owned || {}, form.tag)) throw new Error('Подключение не принадлежит XVEI.');
-    if (action === 'inbound-links') return command(session, ['links', tag(form.tag)]);
+    if (action === 'inbound-links') {
+      const kind = capabilities.owned[form.tag];
+      if (kind === 'vaydns') return command(session, ['vaydns', 'profile']);
+      return command(session, [kind === 'masque' ? 'client-config' : 'links', tag(form.tag)]);
+    }
     await command(session, ['remove-inbound', tag(form.tag)], true);
     return;
   }
   if (!capabilities.vpn) throw new Error('Установленная версия XVEI ещё не поддерживает VPN.');
+  if (form.kind === 'wireguard' && !capabilities.wireguard) throw new Error('Обновите XVEI для WireGuard по UDP.');
   if (action === 'vpn-summary') {
     const output = await command(session, ['vpn', 'list']);
     return output.trim().split(/\r?\n/).flatMap(line => {
-      const match = /^(amneziawg|wireguard-wss)\s+(.*)$/.exec(line);
+      const match = /^(amneziawg|wireguard|wireguard-wss)\s+(.*)$/.exec(line);
       if (!match) return [];
       const endpoint = /:(\d+)\/(?:tcp|udp),/.exec(match[2]);
       const [detail, routeLabel] = match[2].split('; route=');

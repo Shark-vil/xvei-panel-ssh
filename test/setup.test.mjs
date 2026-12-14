@@ -6,19 +6,25 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import Markdown from 'react-markdown';
 import { runXvei } from '../app/xvei.mjs';
 
-test('a fresh XVEI setup passes domain, email and firewall consent in the installation command', async () => {
-  const commands = [];
-  const session = { client: { exec(command, callback) {
+function xveiSession(commands, response) {
+  return { client: { exec(command, callback) {
     commands.push(command);
-    let output = '';
-    if (command.includes('exec "$bin" help')) output = 'xvei\nxvei init prepare\nxvei add-inbound <type>\n[--domain D --email E]';
-    if (command.includes('python3 -c')) output = '{"configured":false,"domain":false}';
+    const output = response(command);
     const channel = new EventEmitter();
     channel.stderr = new EventEmitter();
     channel.stderr.setEncoding = () => {};
     channel.end = () => { channel.emit('data', Buffer.from(output)); channel.emit('close', 0); };
     callback(null, channel);
   } } };
+}
+
+test('a fresh XVEI setup passes domain, email and firewall consent in the installation command', async () => {
+  const commands = [];
+  const session = xveiSession(commands, command => {
+    if (command.includes('exec "$bin" help')) return 'xvei\nxvei init prepare\nxvei add-inbound <type>\n[--domain D --email E]';
+    if (command.includes('python3 -c')) return '{"configured":false,"domain":false}';
+    return '';
+  });
   await runXvei(session, 'add-inbound', { kind: 'naive', mode: 'native', port: '8443', domain: 'vpn.example.org', email: 'admin@example.org', openFirewall: true });
   const init = commands.findIndex(text => text.endsWith("'init'"));
   const add = commands.findIndex(text => text.includes("'add-inbound'"));
@@ -32,6 +38,50 @@ test('a fresh XVEI setup passes domain, email and firewall consent in the instal
   assert.ok(commands.at(-1).endsWith("'apply'"));
   await runXvei(session, 'update-xvei');
   assert.ok(commands.at(-1).endsWith("'self-update'"));
+});
+
+test('XDNS selects a local listen address and requires an override when ambiguous', async () => {
+  const commands = [];
+  const form = { kind: 'vless-xdns', domain: 'dns.example.org', nameserver: 'ns1.example.org', publicIp: '203.0.113.25' };
+  let addresses = '10.130.0.31\n';
+  const session = xveiSession(commands, command => {
+    if (command.includes('exec "$bin" help')) return 'xvei\nxvei add-inbound vless-xdns';
+    if (command.includes('python3 -c')) return '{"configured":true}';
+    if (command.includes('ip -4 -o addr')) return addresses;
+    return '';
+  });
+  await runXvei(session, 'add-inbound', form);
+  assert.match(commands.at(-1), /'--public-ip' '203\.0\.113\.25' '--listen' '10\.130\.0\.31'$/);
+  addresses += '203.0.113.25\n';
+  await runXvei(session, 'add-inbound', form);
+  assert.match(commands.at(-1), /'--listen' '203\.0\.113\.25'$/);
+  addresses = '10.130.0.31\n10.130.0.32\n';
+  await assert.rejects(runXvei(session, 'add-inbound', form), /укажите.*вручную/i);
+  assert.match(commands.at(-1), /ip -4 -o addr/);
+  await runXvei(session, 'add-inbound', { ...form, listen: '10.130.0.32' });
+  assert.match(commands.at(-1), /'--listen' '10\.130\.0\.32'$/);
+  assert.doesNotMatch(commands.at(-2), /ip -4 -o addr/);
+});
+
+test('new inbound forms invoke the supported server CLI and export compatible client settings', async () => {
+  const commands = [];
+  const session = xveiSession(commands, command => {
+    if (command.includes('exec "$bin" help')) return 'xvei\nxvei add-inbound <type> [--domain D --email E]\n  socks-local https-proxy masque vaydns\nxvei vaydns [status | profile]\nxvei vpn list [<amneziawg|wireguard|wireguard-wss>]\nxvei vpn enable <mode>';
+    if (command.includes('python3 -c')) return '{"configured":true,"owned":{"m":"masque"}}';
+    if (command.endsWith("'vaydns' 'profile'")) return 'Mode: dnstt';
+    return '';
+  });
+  const profile = await runXvei(session, 'add-inbound', {
+    kind: 'vaydns', domain: 'dns.example.org', publicIp: '158.160.153.25', dnsMode: 'dnstt',
+  });
+  assert.equal(profile, 'Mode: dnstt');
+  assert.match(commands.at(-2), /'vaydns' '--tunnel-domain' 'dns\.example\.org' '--public-ip' '158\.160\.153\.25' '--dns-mode' 'dnstt'$/);
+  await runXvei(session, 'add-inbound', { kind: 'socks-local' });
+  assert.ok(commands.at(-1).endsWith("'add-inbound' 'socks-local'"));
+  await runXvei(session, 'inbound-links', { tag: 'm' });
+  assert.ok(commands.at(-1).endsWith("'client-config' 'm'"));
+  await runXvei(session, 'enable', { kind: 'wireguard', host: 'vpn.example.org' });
+  assert.ok(commands.at(-1).endsWith("'vpn' 'enable' 'wireguard' '--host' 'vpn.example.org'"));
 });
 
 test('Markdown renders emphasis, lists and code without interpreting HTML', () => {

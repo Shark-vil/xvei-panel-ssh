@@ -4,6 +4,7 @@ import { Modal } from './dialogs.jsx';
 import { QrCode } from './qr-code.jsx';
 import { RealityTarget } from './xray-input.jsx';
 import { realityLinks } from './xray-links.mjs';
+import { dnsKinds, inboundAvailable } from '../app/xvei-kinds.mjs';
 
 const api = window.panel;
 const inbounds = {
@@ -11,12 +12,14 @@ const inbounds = {
   'vless-tls': 'VLESS TCP + TLS + Vision', 'vless-ws': 'VLESS WebSocket', 'vless-xhttp-reality': 'VLESS XHTTP + REALITY (без Vision)',
   'vless-xhttp-tls': 'VLESS XHTTP TLS', 'trojan-tcp': 'Trojan TCP', 'trojan-ws': 'Trojan WebSocket',
   'vmess-ws': 'VMess WebSocket', shadowsocks: 'Shadowsocks', hysteria2: 'Hysteria 2', naive: 'NaïveProxy',
-  turnable: 'Turnable', 'vless-xdns': 'XDNS'
+  turnable: 'Turnable', 'vless-xdns': 'XDNS', vaydns: 'DNSTT / VayDNS',
+  'socks-local': 'SOCKS5 на сервере', 'https-proxy': 'HTTPS-прокси', masque: 'MASQUE (HTTP/2)'
 };
 const ports = { 'vless-tcp-reality': 443, 'vless-xhttp-reality': 8443, shadowsocks: 5465, hysteria2: 443, naive: 8443, turnable: 56000 };
 const ciphers = ['2022-blake3-aes-128-gcm', '2022-blake3-aes-256-gcm', '2022-blake3-chacha20-poly1305',
   'aes-128-gcm', 'aes-256-gcm', 'chacha20-ietf-poly1305'];
-const vpnNames = { amneziawg: 'AmneziaWG', 'wireguard-wss': 'WireGuard over WSS' };
+const vpnNames = { amneziawg: 'AmneziaWG', wireguard: 'WireGuard по UDP', 'wireguard-wss': 'WireGuard over WSS' };
+const vpnPorts = { amneziawg: 51820, 'wireguard-wss': 8443 };
 const vpnRoutes = { direct: 'Напрямую', xray: 'Xray (SOCKS5)', warp: 'Cloudflare WARP', tor: 'Tor' };
 const titles = { install: 'Установить XVEI', apply: 'Применить / восстановить службы', 'update-xvei': 'Обновить XVEI', 'add-inbound': 'Установить подключение', 'inbound-mode': 'Маршрутизация службы', enable: 'Включить VPN',
   port: 'Изменить публичный порт', 'add-client': 'Добавить клиента', disable: 'Отключить VPN',
@@ -88,7 +91,8 @@ export function XveiManagement({ id, capabilities, problem, services, request, h
       const result = await api.xveiAction(id, dialog, form);
       if (proposalId) dismissProposal(proposalId);
       if (realityExport) setOutput(realityLinks(result.trim(), form.tag, form.host));
-      else if (withOutput.includes(dialog)) setOutput(result.trim() || 'Операция завершена.');
+      else if (withOutput.includes(dialog) || dialog === 'add-inbound' && kind === 'vaydns')
+        setOutput(result.trim() || 'Операция завершена.');
       else setDialog(null);
       if (!readOnly) {
         await onMutation();
@@ -141,7 +145,8 @@ export function XveiManagement({ id, capabilities, problem, services, request, h
         return <div className="data-row" key={tag}>
           <span><strong>{tag}</strong><small>{inbounds[kind] || kind}{service?.tag === tag ? ' · ' + service.mode : ''}</small></span>
           {service?.tag === tag && <button disabled={busy} onClick={() => open('inbound-mode', service)}>Изменить режим</button>}
-          <button disabled={busy} onClick={() => open('inbound-links', { tag })}>Все ссылки</button>
+          <button disabled={busy} onClick={() => open('inbound-links', { tag })}>{kind === 'vaydns' ? 'Параметры клиента' :
+            kind === 'masque' ? 'Конфигурация клиента' : 'Все ссылки'}</button>
           {capabilities.clients && kind !== 'vless-xdns' && /^(vless-|vmess-|trojan-)/.test(kind) && <button disabled={busy} onClick={() => void loadClients(tag)}>Пользователи</button>}
           <button disabled={busy} className="icon-button danger-text" aria-label={'Удалить ' + tag} title="Удалить подключение"
             onClick={() => open('remove-inbound', { tag })}><Trash2 size={15} /></button>
@@ -169,7 +174,7 @@ export function XveiManagement({ id, capabilities, problem, services, request, h
             <button disabled={busy} onClick={() => open('port', mode)}>Порт</button>
             {capabilities.vpnRouting && <button disabled={busy} onClick={() => open('route', mode)}>Маршрут</button>}
             <button disabled={busy} className="danger-text" onClick={() => open('disable', mode)}>Отключить</button>
-          </> : <button disabled={busy} onClick={() => open('enable', { kind: mode.kind, port: mode.kind === 'amneziawg' ? 51820 : 8443 })}>Включить</button>}
+          </> : <button disabled={busy} onClick={() => open('enable', { kind: mode.kind, port: vpnPorts[mode.kind] })}>Включить</button>}
         </div>
         {mode.enabled && selected === mode.kind && <div className="detail-body">
           <div className="inline">
@@ -179,7 +184,7 @@ export function XveiManagement({ id, capabilities, problem, services, request, h
           {clients.map(client => <div key={client.name} className="data-row">
             <span>{client.name}<small>{client.ip}</small></span>
             <button disabled={busy} onClick={() => open('config', { ...mode, client: client.name })}>Конфиг</button>
-            <button disabled={busy} onClick={() => open('link', { ...mode, client: client.name })}>Ссылка</button>
+            {mode.kind !== 'wireguard' && <button disabled={busy} onClick={() => open('link', { ...mode, client: client.name })}>Ссылка</button>}
             <button disabled={busy} className="icon-button danger-text" title="Отозвать клиента" aria-label="Отозвать клиента"
               onClick={() => open('revoke-client', { ...mode, client: client.name })}><Trash2 size={15} /></button>
           </div>)}
@@ -202,10 +207,10 @@ export function XveiManagement({ id, capabilities, problem, services, request, h
             <label>Тип подключения<select value={kind} onChange={event => {
               const next = event.target.value;
               setForm(previous => ({ ...previous, kind: next, port: ports[next] || '', domain: '', email: '',
+                nameserver: '', listen: '',
                 dest: next.endsWith('-reality') && kind.endsWith('-reality') ? previous.dest : '', method: ciphers[0], mode: previous.mode || 'xray' }));
-            }}>{Object.entries(inbounds).filter(([id]) => id !== 'vless-xdns' || capabilities.xdns)
+            }}>{Object.entries(inbounds).filter(([id]) => inboundAvailable(capabilities, id))
               .map(([id, label]) => <option value={id} key={id} disabled={id === 'vless-tcp-reality' && !capabilities.tcpReality}>{label}</option>)}</select></label>
-            {!capabilities.tcpReality && <small>Для TCP + REALITY + Vision нужна версия XVEI с поддержкой vless-tcp-reality.</small>}
             <label>Тег<input value={form.tag || ''} onChange={field('tag')} placeholder="По умолчанию XVEI" /></label>
             {kind.endsWith('-reality') && <RealityTarget value={form.dest || ''} onChange={field('dest')} />}
             {kind === 'turnable' && <label>Ссылка или ID звонка VK
@@ -214,22 +219,42 @@ export function XveiManagement({ id, capabilities, problem, services, request, h
             {kind === 'shadowsocks' && <label>Шифр<select value={form.method} onChange={field('method')}>
               {[...new Set([...ciphers, form.method].filter(Boolean))].map(cipher => <option key={cipher}>{cipher}</option>)}</select></label>}
             {['hysteria2', 'naive', 'turnable'].includes(kind) && modeInput}
-            {['vless-tls', 'vless-ws', 'vless-xhttp-tls', 'trojan-tcp', 'trojan-ws', 'vmess-ws', 'naive'].includes(kind) && !capabilities.domain && <>
+            {['vless-tls', 'vless-ws', 'vless-xhttp-tls', 'trojan-tcp', 'trojan-ws', 'vmess-ws', 'naive', 'https-proxy', 'masque'].includes(kind) && !capabilities.domain && <>
               <label>Домен сервера<input required value={form.domain || ''} onChange={field('domain')} placeholder="vpn.example.com" /></label>
               <label>Email для Let's Encrypt<input type="email" value={form.email || ''} onChange={field('email')} placeholder="admin@ваш-домен" /></label>
             </>}
-            {kind === 'vless-xdns' && <>
+            {['https-proxy', 'masque'].includes(kind) && <small>В Cloudflare выберите DNS only. Для сертификата Let’s Encrypt нужен доступ к TCP 80 и A-запись домена, указывающая на сервер.</small>}
+            {['socks-local', 'https-proxy', 'masque'].includes(kind) && <>
+              {kind === 'socks-local' && <small>Доступен на 127.0.0.1 сервера. Для доступа с компьютера используйте SSH-перенаправление порта. XVEI создаст пароль.</small>}
+              <label>TCP-порт<input type="number" min="1" max="65535" value={form.port || ''} onChange={field('port')}
+                placeholder={kind === 'socks-local' ? 'Автоматически, начиная с 1080' : 'Автоматически, начиная с 8443'} /></label>
+            </>}
+            {dnsKinds.includes(kind) && <>
               <label>Делегируемый поддомен<input value={form.domain || ''} onChange={field('domain')} required placeholder="t.example.org" /></label>
-              <label>Имя DNS-сервера<input value={form.nameserver || ''} onChange={field('nameserver')} required placeholder="ns.example.org" /></label>
+              <label>Имя DNS-сервера<input value={form.nameserver || ''} onChange={field('nameserver')} required={kind === 'vless-xdns'} placeholder="ns.example.org" /></label>
+              {kind === 'vaydns' && <small>Если поле пустое, XVEI подставит ns1 в родительской зоне. Для dns.example.org это ns1.example.org.</small>}
               <label>Публичный IPv4<input value={form.publicIp || ''} onChange={field('publicIp')} required placeholder="IPv4 из A-записи DNS-сервера" /></label>
-              <label>Локальный IPv4 для UDP 53<input value={form.listen || ''} onChange={field('listen')} placeholder="Публичный IPv4" /></label>
+              <small>В DNS-зоне создайте NS от поддомена к имени DNS-сервера и A от имени DNS-сервера к публичному IPv4 (DNS only). Пример NS: t.example.org → ns.example.org.</small>
+              <label>IPv4 интерфейса для UDP 53<input value={form.listen || ''} onChange={field('listen')} placeholder="Определить автоматически" />
+                <small>Оставьте пустым, чтобы панель выбрала адрес на сервере. При нескольких адресах можно указать нужный вручную.</small></label>
+            </>}
+            {kind === 'vaydns' && <>
+              <label>Режим клиента<select value={form.dnsMode || 'dnstt'} onChange={field('dnsMode')}>
+                <option value="dnstt">Совместимый с DNSTT</option><option value="vaydns">VayDNS</option>
+              </select></label>
+              <small>В клиенте выберите SSH как сервер за туннелем и используйте свои SSH-учётные данные. XDNS и другие службы, которым нужен UDP 53, могут конфликтовать с этим подключением.</small>
+              <details><summary>Нестандартный порт SSH</summary>
+                <label>Локальный порт SSH на сервере<input type="number" min="1" max="65535" value={form.sshPort || ''} onChange={field('sshPort')} placeholder="22" /></label>
+              </details>
             </>}
             <p className="muted">XVEI применит подключение сразу и при необходимости перезапустит службы.</p>
           </>}
           {dialog === 'inbound-mode' && <><p>{form.tag}</p>{modeInput}</>}
         {dialog === 'remove-inbound' && <p>Удалить «{form.tag}» на этом сервере? XVEI применит изменение сразу.</p>}
           {(dialog === 'enable' || dialog === 'port' || inbound && ports[kind]) &&
-            <label>Публичный порт<input type="number" min="1" max="65535" value={form.port || ''} onChange={field('port')} required /></label>}
+            <label>Публичный порт<input type="number" min="1" max="65535" value={form.port || ''} onChange={field('port')}
+              required={dialog !== 'enable' || kind !== 'wireguard'}
+              placeholder={dialog === 'enable' && kind === 'wireguard' ? 'Автоматически, начиная с 51821' : undefined} /></label>}
           {dialog === 'enable' && <>
             <label>{kind === 'wireguard-wss' ? 'DNS-имя для WSS' : 'DNS-имя или IPv4'}<input value={form.host || ''} onChange={field('host')} required placeholder="vpn.example.org" /></label>
             {kind === 'wireguard-wss' && <label>Email для сертификата<input type="email" placeholder="admin@example.org" value={form.email || ''} onChange={field('email')} /></label>}

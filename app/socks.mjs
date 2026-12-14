@@ -68,7 +68,7 @@ export async function listSocksEndpoints(session) {
       endpoints.push({ host, port: Number(HostPort), label: 'Cloudflare WARP', auth: false });
     }
   }
-  if (session.services.some(service => service.runtime === 'docker' && ['amneziawg', 'wireguard-wss'].includes(service.kind))) {
+  if (session.services.some(service => service.runtime === 'docker' && ['amneziawg', 'wireguard', 'wireguard-wss'].includes(service.kind))) {
     const vpn = await runXvei(session, 'vpn-summary', {}).catch(() => []);
     for (const route of vpn.filter(route => route.enabled && route.route === 'xray')) {
       try { proxyAddress('127.0.0.1', route.socksPort); } catch { continue; }

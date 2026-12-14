@@ -14,7 +14,7 @@ import { shortcutFromEvent } from './shortcuts.mjs';
 const api = window.panel;
 const Editor = lazy(() => import('./editor.jsx').then(module => ({ default: module.Editor })));
 const Terminal = lazy(() => import('./terminal.jsx').then(module => ({ default: module.Terminal })));
-const icons = { xray: Network, xdns: Cable, hysteria: Waves, naive: Network, turnable: CircleEllipsis,
+const icons = { xray: Network, xdns: Cable, vaydns: Cable, hysteria: Waves, naive: Network, turnable: CircleEllipsis,
   wireguard: Cable, amneziawg: Cable, 'wireguard-wss': Cable, warp: Waves, tor: Network };
 const statuses = { active: 'Работает', inactive: 'Остановлена', failed: 'Ошибка', activating: 'Запуск', deactivating: 'Остановка',
   running: 'Работает', exited: 'Остановлена', created: 'Создана', restarting: 'Перезапуск', dead: 'Ошибка', paused: 'Приостановлена' };
@@ -174,7 +174,8 @@ function DiffView({ original, draft, prepared }) {
 
 function Service({ profileId, serverHost, serverLabel, service, dark, report, refresh, markDirty, revision, visible, owned, openXvei, proposal, dismissProposal }) {
   const { save: saveShortcut } = useContext(ShortcutContext);
-  const operationsOnly = ['amneziawg', 'wireguard-wss', 'warp', 'tor'].includes(service.kind) && !service.file;
+  const managedVpn = service.runtime === 'docker' && ['amneziawg', 'wireguard', 'wireguard-wss'].includes(service.kind);
+  const operationsOnly = managedVpn || ['vaydns', 'warp', 'tor'].includes(service.kind) && !service.file;
   const [tab, setTab] = useState(operationsOnly ? 'log' : 'editor');
   const [base, setBase] = useState(null);
   const [draft, setDraft] = useState('');
@@ -211,7 +212,7 @@ function Service({ profileId, serverHost, serverLabel, service, dark, report, re
   const configTab = tab === 'editor' || tab === 'forms';
   const isXray = service.kind === 'xray';
   const ownedTag = Object.entries(owned || {}).find(([, kind]) => kind === (service.kind === 'hysteria' ? 'hysteria2' : service.kind === 'xdns' ? 'vless-xdns' : service.kind))?.[0];
-  const removeAction = ['amneziawg', 'wireguard-wss'].includes(service.kind) && service.runtime === 'docker' ? 'disable' :
+  const removeAction = managedVpn ? 'disable' :
     ['warp', 'tor'].includes(service.kind) ? 'remove-proxy' : ownedTag ? 'remove-inbound' : '';
   const geo = useMemo(() => {
     if (!isXray || !base) return undefined;

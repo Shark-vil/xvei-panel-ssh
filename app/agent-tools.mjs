@@ -2,6 +2,7 @@ import { readFile } from 'node:fs/promises';
 import { inspectConfig } from './config.mjs';
 import { discover, remoteConfig, serviceLogs } from './services.mjs';
 import { domainKinds, inboundArgs, inboundKinds, runXvei, vpnArgs, xveiCapabilities } from './xvei.mjs';
+import { inboundAvailable } from './xvei-kinds.mjs';
 import { firewall } from './ufw.mjs';
 import { execute } from './ssh.mjs';
 
@@ -20,13 +21,13 @@ const vpnActions = {
 const xveiFields = {
   install: [],
   apply: ['openFirewall'], 'update-xvei': [],
-  'add-inbound': ['kind', 'tag', 'port', 'dest', 'method', 'mode', 'domain', 'email', 'nameserver', 'publicIp', 'listen', 'openFirewall'],
+  'add-inbound': ['kind', 'tag', 'port', 'dest', 'method', 'mode', 'domain', 'email', 'nameserver', 'publicIp', 'listen', 'dnsMode', 'sshPort', 'openFirewall'],
   'inbound-mode': ['tag', 'mode'], 'remove-inbound': ['tag'], ...vpnActions
 };
 const xveiProperties = Object.fromEntries([...new Set(Object.values(xveiFields).flat())].map(key => [key, str(1024)]));
 Object.assign(xveiProperties, {
   openFirewall: { type: 'boolean' },
-  kind: oneOf(...inboundKinds, 'amneziawg', 'wireguard-wss'),
+  kind: oneOf(...inboundKinds, 'amneziawg', 'wireguard', 'wireguard-wss'),
   mode: oneOf('xray', 'native'), route: oneOf('direct', 'xray', 'warp', 'tor')
 });
 const definitions = [
@@ -146,10 +147,11 @@ export function createToolRunner({ servers, sessionFor, propose, allowRead, getM
         if (action === 'apply' || action === 'update-xvei') return propose(args.serverId, { kind: 'xvei', action, form });
         if (Object.hasOwn(vpnActions, action)) {
           if (!xvei.vpn || (action === 'route' && !xvei.vpnRouting)) throw new Error('Операция VPN недоступна.');
+          if (form.kind === 'wireguard' && !xvei.wireguard) throw new Error('Обновите XVEI для WireGuard по UDP.');
           if (form.email && form.kind !== 'wireguard-wss') throw new Error('Email доступен для WireGuard over WSS.');
           vpnArgs(action, form);
         } else {
-          if (!xvei.inbound || (form.kind === 'vless-xdns' && !xvei.xdns)) throw new Error('Операция подключения недоступна.');
+          if (!xvei.inbound || !inboundAvailable(xvei, form.kind)) throw new Error('Операция подключения недоступна.');
           if (action === 'add-inbound') {
             if (form.kind === 'vless-tcp-reality' && !xvei.tcpReality) throw new Error('Обновите XVEI для TCP REALITY с Vision.');
             if (domainKinds.includes(form.kind) && !xvei.domain && !form.domain) throw new Error('Укажите домен в форме установки.');

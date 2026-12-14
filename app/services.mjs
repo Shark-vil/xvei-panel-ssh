@@ -6,13 +6,14 @@ import { inspectConfig } from './config.mjs';
 const applyScript = (await readFile(new URL('./apply.sh', import.meta.url), 'utf8')).replaceAll('\r\n', '\n');
 const maxConfigSize = 1024 * 1024;
 const serviceNames = {
-  xray: 'Xray', xdns: 'XDNS', hysteria: 'Hysteria 2', naive: 'NaïveProxy', turnable: 'Turnable',
+  xray: 'Xray', xdns: 'XDNS', vaydns: 'DNSTT / VayDNS', hysteria: 'Hysteria 2', naive: 'NaïveProxy', turnable: 'Turnable',
   wireguard: 'WireGuard', amneziawg: 'AmneziaWG', 'wireguard-wss': 'WireGuard over WSS',
   warp: 'Cloudflare WARP', tor: 'Tor'
 };
 const candidates = {
   xray: ['xray.service'],
   xdns: ['xdns.service', 'xray-xdns.service'],
+  vaydns: ['xvei-vaydns.service'],
   hysteria: ['hysteria-server.service', 'hysteria.service', 'hysteria2.service'],
   naive: ['naiveproxy.service', 'naive.service', 'caddy-naive.service', 'xvei-naive.service', 'caddy.service'],
   turnable: ['turnable.service'],
@@ -65,7 +66,7 @@ function unitService(props, kind, external) {
 export function dockerService(metadata) {
   if (!metadata?.Id || !/^[a-f0-9]{64}$/.test(metadata.Id)) return;
   const container = metadata.Name.replace(/^\//, '');
-  const vpn = ['amneziawg', 'wireguard-wss'].includes(metadata.Vpn) && container === 'xvei-' + metadata.Vpn;
+  const vpn = ['amneziawg', 'wireguard', 'wireguard-wss'].includes(metadata.Vpn) && container === 'xvei-' + metadata.Vpn;
   const kind = vpn ? metadata.Vpn : container === 'warp-xray' ? 'warp' : '';
   if (kind) return {
     id: 'docker:' + metadata.Id, kind, name: serviceNames[kind], target: metadata.Id, container,
@@ -126,7 +127,7 @@ export async function discover(session) {
     }
   }
   const dockerFormat = '{"Id":{{json .Id}},"Name":{{json .Name}},"Path":{{json .Path}},"Args":{{json .Args}},"Image":{{json .Image}},"User":{{json .Config.User}},"State":{{json .State}},"Mounts":{{json .Mounts}},"PortBindings":{{json .HostConfig.PortBindings}},"External":{{json (index .Config.Labels "org.xvei.service")}},"Vpn":{{json (index .Config.Labels "org.xvei.vpn")}}}';
-  const docker = await execute(session, 'command -v docker >/dev/null && docker inspect --type container --format "$1" xdns xray-xdns xvei-xdns xvei-amneziawg xvei-wireguard-wss warp-xray',
+  const docker = await execute(session, 'command -v docker >/dev/null && docker inspect --type container --format "$1" xdns xray-xdns xvei-xdns xvei-amneziawg xvei-wireguard xvei-wireguard-wss warp-xray',
     [dockerFormat], { sudo: true });
   for (const line of docker.stdout.trim().split(/\r?\n/).filter(Boolean)) {
     const service = dockerService(JSON.parse(line));
