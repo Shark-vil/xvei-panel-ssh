@@ -225,8 +225,8 @@ dialog::backdrop { background: #11192f70; }
 .settings-nav { display: flex; flex-wrap: wrap; gap: 5px; margin-bottom: 16px; border-bottom: 1px solid var(--border); padding-bottom: 9px; }
 .settings-nav button { background: transparent; border-color: transparent; color: var(--muted); }
 .settings-nav button.active { background: var(--accent-weak); color: var(--accent); }
-.agent-log { display: grid; gap: 8px; max-height: 36vh; overflow: auto; }
-.agent-message { border: 1px solid var(--border); border-radius: 8px; padding: 8px 10px; }
+.agent-log { display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; max-height: 36vh; overflow: auto; }
+.agent-message { min-width: 0; overflow-wrap: anywhere; border: 1px solid var(--border); border-radius: 8px; padding: 8px 10px; }
 .agent-message.user { background: var(--soft); }
 .agent-message p { white-space: pre-wrap; overflow-wrap: anywhere; }
 .agent-message.assistant p { white-space: normal; }
