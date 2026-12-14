@@ -364,9 +364,13 @@ dialog .profile-form fieldset > .dialog-actions {
 .agent-context { font-size: 12px; color: var(--muted); }
 .agent-context summary { cursor: pointer; }
 .agent-sidebar .agent-server select { padding: 6px 9px; }
-.agent-sidebar .agent-inputs { margin-top: auto; flex-wrap: wrap; }
+.agent-sidebar .agent-inputs { margin-top: auto; flex-wrap: wrap; gap: 6px; }
+.agent-sidebar .agent-attach { color: var(--accent); }
+.agent-sidebar .agent-reasoning { display: inline-flex; align-items: center; gap: 4px; font-weight: 400; padding: 2px 4px 2px 8px; border: 1px solid var(--border); border-radius: 8px; background: var(--soft); color: var(--muted); }
+.agent-sidebar .agent-reasoning select { border: 0; background: transparent; padding: 3px 2px; min-height: 26px; font-size: 12px; cursor: pointer; }
 .agent-sidebar .agent-file { white-space: normal; overflow-wrap: anywhere; }
 .agent-sidebar .agent-composer textarea { min-height: 56px; max-height: 160px; resize: vertical; font-weight: 400; }
+.agent-sidebar .agent-composer textarea::placeholder { white-space: pre-line; overflow: hidden; text-overflow: ellipsis; }
 .agent-sidebar .dialog-actions { margin-top: 0; flex: none; }
 .agent-sidebar .agent-log { flex: 1 1 0; align-content: start; }
 .agent-sidebar .agent-message.user { background: color-mix(in srgb, var(--accent) 7%, var(--panel)); border-color: color-mix(in srgb, var(--accent) 18%, var(--border)); }

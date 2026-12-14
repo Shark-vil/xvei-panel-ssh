@@ -2,7 +2,7 @@ import { apiBase, openRouter, fileLimit } from '../app/agent-provider.mjs';
 import React, { useEffect, useRef, useState } from 'react';
 import { Modal } from './dialogs.jsx';
 import Markdown from 'react-markdown';
-import { Send, Minus, Plus, ChevronRight, Trash2 } from 'lucide-react';
+import { Send, Minus, Plus, ChevronRight, Trash2, Paperclip, Brain } from 'lucide-react';
 
 const api = window.panel;
 const toolLabels = { list_servers: 'Список серверов', list_services: 'Поиск служб', read_config: 'Чтение конфигурации',
@@ -219,20 +219,19 @@ export function AgentChat({ servers, initialServer, settings, proposals, close, 
             setError('');
             setFiles(next);
           }} />
-          <button type="button" onClick={() => picker.current.click()} disabled={disconnected}>Прикрепить</button>
-          {options.length > 0 && <label>Глубина рассуждений<select value={reasoning} onChange={event => setReasoning(event.target.value)}>
+          <button type="button" className="icon-button agent-attach" aria-label="Прикрепить файлы" title="Прикрепить: UTF-8, PDF и изображения · до 5 файлов, всего 1 МиБ" onClick={() => picker.current.click()} disabled={disconnected}><Paperclip size={16} /></button>
+          {options.length > 0 && <label className="agent-reasoning"><Brain size={14} aria-hidden="true" /><select aria-label="Глубина рассуждений" title="Глубина рассуждений" value={reasoning} onChange={event => setReasoning(event.target.value)}>
             <option value="">Авто</option>
             {options.map(level => <option key={level} value={level}>{reasoningLabels[level]}</option>)}
           </select></label>}
         </div>
-        <small>UTF-8, PDF и изображения · до 5 файлов, всего 1 МиБ</small>
         {files.length > 0 && <small>Файлы будут отправлены на {new URL(settings.baseUrl).host} с этим сообщением.</small>}
         {files.map((file, index) => <button type="button" className="agent-file" key={index}
           aria-label={'Убрать ' + file.name} onClick={() => setFiles(files.filter((_, i) => i !== index))}>{file.name} ×</button>)}
       </>}
-      <label className="agent-composer"><textarea aria-label="Сообщение агенту" rows={2} maxLength={16000} value={message} onChange={event => setMessage(event.target.value)}
+      <label className="agent-composer"><textarea aria-label="Сообщение агенту" placeholder={`Сообщение… · Enter — отправить; Shift+Enter — новая строка${files.length ? ` · вложения: ${files.map(file => file.name).join(', ')}` : ''}`} rows={2} maxLength={16000} value={message} onChange={event => setMessage(event.target.value)}
         onKeyDown={event => { if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) { event.preventDefault(); void send(event); } }}
-        disabled={Boolean(pending) || disconnected} placeholder="Сообщение…" />
+        disabled={Boolean(pending) || disconnected} />
         {!pending && <button className="primary icon-button agent-send" aria-label="Отправить" title="Enter — отправить; Shift+Enter — новая строка" disabled={!message.trim() || disconnected}><Send size={18} /></button>}
       </label>
       {error && <p className="banner error" role="alert">{error}</p>}
