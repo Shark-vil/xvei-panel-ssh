@@ -2,7 +2,7 @@ import { app, safeStorage, session as electronSession } from 'electron';
 import { randomUUID } from 'node:crypto';
 import { mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import { agentSettings, defaultAgentSettings, runAgent } from './agent-api.mjs';
+import { agentModels, agentSettings, defaultAgentSettings, runAgent } from './agent-api.mjs';
 import { startMcp } from './agent-mcp.mjs';
 import { createToolRunner } from './agent-tools.mjs';
 
@@ -13,6 +13,13 @@ export function setupAgent({ audit, handle, emit, getWindow, servers, sessionFor
   let approval;
   let active;
   let saves = Promise.resolve();
+  let modelLoads = Promise.resolve();
+  async function configureProxy(network, proxy) {
+    await network.setProxy(proxy ? {
+      mode: 'fixed_servers', proxyRules: proxy, proxyBypassRules: '<-loopback>'
+    } : { mode: 'direct' });
+    await network.closeAllConnections();
+  }
   let proxyChanges = Promise.resolve();
   handle('agent:approve', (id, allowed) => {
     if (approval?.id === id) approval.resolve(allowed === true);
@@ -65,6 +72,17 @@ export function setupAgent({ audit, handle, emit, getWindow, servers, sessionFor
     return { ...publicSettings, hasKey: Boolean(apiKey), persistent: canStore(), mcpUrl: mcp?.url, error };
   };
   handle('agent:settings', state);
+  handle('agent:models', input => {
+    const snapshot = input ? agentSettings({ ...input, enabled: false }, settings) : settings;
+    if (!snapshot.baseUrl) throw new Error('Укажите URL API.');
+    const load = modelLoads.catch(() => {}).then(async () => {
+      const network = electronSession.fromPartition('xvei-models', { cache: false });
+      await configureProxy(network, snapshot.proxy);
+      return agentModels(snapshot, network.fetch.bind(network), AbortSignal.timeout(15000));
+    });
+    modelLoads = load;
+    return load;
+  });
   handle('agent:save', input => {
     const save = saves.catch(() => {}).then(async () => {
       const next = agentSettings(input, settings);
@@ -117,10 +135,7 @@ export function setupAgent({ audit, handle, emit, getWindow, servers, sessionFor
       const network = electronSession.fromPartition('xvei-agent', { cache: false });
       const configure = proxyChanges.catch(() => {}).then(async () => {
         context.check();
-        await network.setProxy(snapshot.proxy ? {
-          mode: 'fixed_servers', proxyRules: snapshot.proxy, proxyBypassRules: '<-loopback>'
-        } : { mode: 'direct' });
-        await network.closeAllConnections();
+        await configureProxy(network, snapshot.proxy);
       });
       proxyChanges = configure;
       await configure;

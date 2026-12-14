@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
 import { get } from 'node:http';
 import test from 'node:test';
-import { agentSettings, runAgent } from '../app/agent-api.mjs';
+import { agentModels, agentSettings, runAgent } from '../app/agent-api.mjs';
 import { startMcp } from '../app/agent-mcp.mjs';
 import { createToolRunner, editConfig } from '../app/agent-tools.mjs';
 import { execute } from '../app/ssh.mjs';
@@ -254,4 +254,43 @@ test('AI audit records attempts and outcomes without command, content or error s
   assert.deepEqual(rows.map(row => row.status), ['started', 'completed', 'started', 'error', 'started', 'error']);
   assert.equal(rows[0].id, rows[1].id);
   assert.equal(rows[3].code, 1);
+});
+
+test('OpenRouter restricts catalog and manual chat routes, including provider variants', async () => {
+  const settings = agentSettings({ baseUrl: 'https://openrouter.ai/', zdr: true, model: 'a', apiKey: 'key' });
+  assert.equal(settings.baseUrl, 'https://openrouter.ai/api/v1');
+  const other = agentSettings({ baseUrl: 'https://openrouter.ai.example/api/v1' }, settings);
+  assert.equal(other.zdr, false);
+  assert.equal(other.apiKey, '');
+  const models = [{ id: 'a', reasoning: { mandatory: true, supported_efforts: ['high', 'low'] } },
+    { id: 'b', reasoning: {} }, { id: 'c' }];
+  const routes = [{ model_id: 'a', tag: 'ok', safety_retention: false },
+    { model_id: 'b', tag: 'mixed', safety_retention: false },
+    { model_id: 'b', tag: 'mixed/fast', safety_retention: true }, { model_id: 'c', tag: 'unknown' }];
+  const sent = [];
+  const fetch = async (url, init) => {
+    assert.equal(init.redirect, 'error');
+    assert.equal(init.headers.Authorization, 'Bearer key');
+    if (!init.body) return Response.json({ data: url.endsWith('/models') ? models : routes });
+    sent.push(JSON.parse(init.body));
+    return Response.json({ choices: [{ message: { content: 'ok' } }] });
+  };
+  assert.deepEqual(await agentModels(settings, fetch), [{ id: 'a', options: ['low', 'high'] }]);
+  assert.deepEqual((await agentModels({ ...settings, zdr: false }, fetch)).map(m => m.options),
+    [['low', 'high'], ['off', 'on'], []]);
+  const chat = (model, reasoning, files) => runAgent({ settings: { ...settings, model }, fetch,
+    context: { check() {} }, request: { message: 'check', history: [], reasoning, files, baseUrl: settings.baseUrl, zdr: settings.zdr } });
+  await assert.rejects(runAgent({ settings, fetch, request: { files: [{}], baseUrl: other.baseUrl } }), /изменились/);
+  await assert.rejects(chat('b'), /ZDR/);
+  await assert.rejects(chat('a', '', [{ name: 'large', bytes: new ArrayBuffer(1048577) }]), /1 МиБ/);
+  assert.equal(sent.length, 0);
+  const bytes = new TextEncoder().encode('hello').buffer;
+  await chat('a', 'high', ['a.txt', 'b.png', 'c.pdf'].map(name => ({ name, bytes })));
+  assert.deepEqual(sent[0].provider, { zdr: true, only: ['ok'] });
+  assert.deepEqual(sent[0].reasoning, { effort: 'high' });
+  const [text, image, pdf] = sent[0].messages.at(-1).content;
+  assert.match(text.text, /hello/);
+  assert.equal(image.image_url.url, 'data:image/png;base64,aGVsbG8=');
+  assert.equal(pdf.file.filename, 'c.pdf');
+  assert.equal(sent[0].plugins[0].pdf.engine, 'native');
 });

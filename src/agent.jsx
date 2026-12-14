@@ -1,3 +1,4 @@
+import { apiBase, openRouter, fileLimit } from '../app/agent-provider.mjs';
 import React, { useEffect, useRef, useState } from 'react';
 import { Modal } from './dialogs.jsx';
 import Markdown from 'react-markdown';
@@ -27,7 +28,27 @@ export function AgentSettings({ settings, onSave }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState(settings.error);
   const [notice, setNotice] = useState('');
-  const field = key => event => setForm(previous => ({ ...previous, [key]: event.target.value, ...(key === 'baseUrl' ? { allowData: false, apiKey: '' } : {}) }));
+  const [models, setModels] = useState([]);
+  const router = apiBase(form.baseUrl) === openRouter;
+  const query = form.model.trim().toLowerCase();
+  const matches = models.some(({ id }) => id === form.model) ? models : models.filter(({ id }) => id.toLowerCase().includes(query));
+  const field = key => event => {
+    if (key !== 'model' && key !== 'permissionMode') setModels([]);
+    setForm({ ...form, [key]: event.target.value, ...(key === 'baseUrl' ? { allowData: false, apiKey: '' } : {}) });
+  };
+  async function loadModels() {
+    setBusy(true);
+    setError('');
+    setNotice('Загрузка моделей…');
+    try {
+      const list = await api.agentModels(form);
+      setModels(list);
+      setNotice(list.length ? '' : 'Список пуст. Проверьте настройки или введите ID вручную.');
+    } catch (problem) {
+      setNotice('');
+      setError(problem.message + ' Можно ввести ID вручную.');
+    } finally { setBusy(false); }
+  }
   async function save(event) {
     event.preventDefault();
     setBusy(true);
@@ -61,12 +82,22 @@ export function AgentSettings({ settings, onSave }) {
         onChange={event => setForm({ ...form, allowData: event.target.checked })} />Разрешить отправку конфигов, журналов и вывода SSH на {form.baseUrl}</label>
       <label>URL API (OpenAI Chat Completions)<input type="url" required={form.enabled} maxLength={2048}
         value={form.baseUrl} onChange={field('baseUrl')} placeholder="https://api.openai.com/v1" /></label>
+      {router && <label className="check"><input type="checkbox" checked={Boolean(form.zdr)}
+        onChange={event => { setModels([]); setForm({ ...form, zdr: event.target.checked }); }} />
+        OpenRouter · Только провайдеры без хранения данных (ZDR)</label>}
       <label>Прокси<input type="url" maxLength={2048} value={form.proxy} onChange={field('proxy')} placeholder="socks5://127.0.0.1:1080" /></label>
-      <label>Модель<input maxLength={256} required={form.enabled} value={form.model} onChange={field('model')} /></label>
       <label>API ключ<input type="password" autoComplete="new-password" maxLength={4096} value={form.apiKey} onChange={field('apiKey')}
         disabled={form.clearKey} placeholder={settings.hasKey && settings.baseUrl === form.baseUrl && !form.clearKey ? 'Ключ сохранён' : 'Если требуется сервером'} /></label>
       {settings.hasKey && <label className="check"><input type="checkbox" checked={form.clearKey}
-        onChange={event => setForm({ ...form, clearKey: event.target.checked })} />Удалить сохранённый ключ</label>}
+        onChange={event => { setModels([]); setForm({ ...form, clearKey: event.target.checked }); }} />Удалить сохранённый ключ</label>}
+      <div className="inline"><button type="button" onClick={loadModels} disabled={!form.baseUrl}>Загрузить модели</button>
+        <small>Или введите ID из каталога провайдера.</small></div>
+      <label>Модель<input maxLength={256} required={form.enabled} value={form.model} onChange={field('model')}
+        placeholder={router ? 'openai/gpt-4o' : 'gpt-4o'} /></label>
+      {models.length > 0 && <label>Поиск по полю «Модель»<select value="" onChange={field('model')}>
+        <option value="" disabled>{matches.length ? 'Выбрать из списка (' + matches.length + ')' : 'Нет совпадений'}</option>
+        {matches.map(({ id }) => <option key={id}>{id}</option>)}
+      </select></label>}
       {!settings.persistent && <p>Настройки доступны до выхода из приложения.</p>}
       {settings.mcpUrl && <>
         <label>Локальный MCP<input readOnly value={settings.mcpUrl} /></label>
@@ -74,10 +105,13 @@ export function AgentSettings({ settings, onSave }) {
       </>}
       {error && <p className="banner error" role="alert">{error}</p>}
       {notice && <p role="status">{notice}</p>}
-      <div className="dialog-actions"><button className="primary">{busy ? 'Сохранение…' : 'Сохранить'}</button></div>
+      <div className="dialog-actions"><button className="primary">Сохранить</button></div>
     </fieldset>
   </form>;
 }
+
+const reasoningLabels = { on: 'Вкл.', off: 'Выкл.', minimal: 'Минимальная', low: 'Низкая', medium: 'Средняя',
+  high: 'Высокая', xhigh: 'Очень высокая', max: 'Максимальная' };
 
 export function AgentChat({ servers, initialServer, settings, proposals, close, openServer, collapsed }) {
   const [serverId, setServerId] = useState(initialServer);
@@ -85,6 +119,19 @@ export function AgentChat({ servers, initialServer, settings, proposals, close, 
   const [width, setWidth] = useState(() => Number(localStorage.getItem('agentWidth')) || 400);
   const resize = value => { const next = Math.max(320, Math.min(innerWidth * .65, value)); setWidth(next); localStorage.setItem('agentWidth', next); };
   const [history, setHistory] = useState([]);
+  const [files, setFiles] = useState([]);
+  const picker = useRef(null);
+  const [options, setOptions] = useState([]);
+  const [reasoning, setReasoning] = useState('');
+  useEffect(() => {
+    let current = true;
+    setOptions([]);
+    setReasoning('');
+    api.agentModels().then(models => {
+      if (current) setOptions(models.find(item => item.id === settings.model)?.options || []);
+    }).catch(() => {}); // Manual models and APIs without a catalog use provider defaults.
+    return () => { current = false; };
+  }, [settings]);
   const [message, setMessage] = useState('');
   const [pending, setPending] = useState('');
   const [error, setError] = useState('');
@@ -111,15 +158,19 @@ export function AgentChat({ servers, initialServer, settings, proposals, close, 
     if (pending || !message.trim()) return;
     const text = message.trim();
     setMessage('');
-    setPending(text);
+    const display = [text, ...files.map(file => file.name)].join('\n');
+    setPending(display);
     setStarted(Date.now());
     setNow(Date.now());
     progressRef.current = [{ phase: 'prepare', time: Date.now() }];
     setProgress(progressRef.current);
     setError('');
     try {
-      const answer = await api.agentChat({ serverId, message: text, history: history.slice(-12).map(({ role, content }) => ({ role, content })) });
-      setHistory(previous => [...previous, { role: 'user', content: text }, { role: 'assistant', content: answer, progress: progressRef.current }].slice(-24));
+      const attachments = await Promise.all(files.map(async file => ({ name: file.name, bytes: await file.arrayBuffer() })));
+      const answer = await api.agentChat({ serverId, message: text, files: attachments, reasoning, baseUrl: settings.baseUrl, zdr: settings.zdr,
+        history: history.slice(-12).map(({ role, content }) => ({ role, content })) });
+      setFiles([]);
+      setHistory(previous => [...previous, { role: 'user', content: display }, { role: 'assistant', content: answer, progress: progressRef.current }].slice(-24));
     } catch (problem) { setError(problem.message); setMessage(text); }
     finally { setPending(''); }
   }
@@ -139,7 +190,7 @@ export function AgentChat({ servers, initialServer, settings, proposals, close, 
     </div></header>
     <form className="profile-form" onSubmit={send}>
       {(servers.length > 1 || disconnected || !serverId) && <label className="agent-server"><select aria-label="Сервер" value={serverId} disabled={Boolean(pending)} onChange={event => {
-        setServerId(event.target.value); setHistory([]); setError('');
+        setServerId(event.target.value); setHistory([]); setFiles([]); setError('');
       }}>
         <option value="">Справка по панели</option>
         {disconnected && <option value={serverId}>Сервер отключён</option>}
@@ -155,6 +206,29 @@ export function AgentChat({ servers, initialServer, settings, proposals, close, 
       {pending && <p role="status">{progressLabel(progress.at(-1) || { phase: 'request', step: 1 })} · {Math.max(0, Math.floor((now - started) / 1000))} с
         {progress.at(-1)?.phase !== 'approval' && now - (progress.at(-1)?.time || started) >= 15000 && ' · Новых событий пока нет; запрос ожидает API или сервер.'}</p>}
       {pending && <RequestProgress items={progress} />}
+      {!pending && <>
+        <div className="inline agent-inputs">
+          <input hidden ref={picker} type="file" multiple onChange={event => {
+            const next = [...files, ...event.target.files];
+            event.target.value = '';
+            if (next.length > 5 || next.some(file => !file.size) || next.reduce((sum, file) => sum + file.size, 0) > fileLimit) {
+              setError('Выберите до пяти непустых файлов общим размером до 1 МиБ.');
+              return;
+            }
+            setError('');
+            setFiles(next);
+          }} />
+          <button type="button" onClick={() => picker.current.click()} disabled={disconnected}>Прикрепить</button>
+          {options.length > 0 && <label>Глубина рассуждений<select value={reasoning} onChange={event => setReasoning(event.target.value)}>
+            <option value="">Авто</option>
+            {options.map(level => <option key={level} value={level}>{reasoningLabels[level]}</option>)}
+          </select></label>}
+        </div>
+        <small>UTF-8, PDF и изображения · до 5 файлов, всего 1 МиБ</small>
+        {files.length > 0 && <small>Файлы будут отправлены на {new URL(settings.baseUrl).host} с этим сообщением.</small>}
+        {files.map((file, index) => <button type="button" className="agent-file" key={index}
+          aria-label={'Убрать ' + file.name} onClick={() => setFiles(files.filter((_, i) => i !== index))}>{file.name} ×</button>)}
+      </>}
       <label className="agent-composer"><textarea aria-label="Сообщение агенту" rows={2} maxLength={16000} value={message} onChange={event => setMessage(event.target.value)}
         onKeyDown={event => { if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) { event.preventDefault(); void send(event); } }}
         disabled={Boolean(pending) || disconnected} placeholder="Сообщение…" />
@@ -169,7 +243,7 @@ export function AgentChat({ servers, initialServer, settings, proposals, close, 
     {confirmClear && <Modal title="Очистить чат" onClose={() => setConfirmClear(false)}>
       <p>Удалить переписку и ход запросов? Настройки и предложения агента сохранятся.</p>
       <div className="dialog-actions"><button onClick={() => setConfirmClear(false)}>Отмена</button>
-        <button className="danger" onClick={() => { setHistory([]); setProgress([]); progressRef.current = []; setError(''); setConfirmClear(false); }}>Очистить</button></div>
+        <button className="danger" onClick={() => { setHistory([]); setFiles([]); setProgress([]); progressRef.current = []; setError(''); setConfirmClear(false); }}>Очистить</button></div>
     </Modal>}
   </aside>;
 }

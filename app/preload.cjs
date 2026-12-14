@@ -18,7 +18,7 @@ contextBridge.exposeInMainWorld('panel', {
   socksEndpoints: invoke('socks:list'), socksTest: invoke('socks:test'),
   version: invoke('app:version'), update: invoke('app:update'), release: invoke('app:release'),
   agentSettings: invoke('agent:settings'), saveAgent: invoke('agent:save'), agentMcpToken: invoke('agent:mcp-token'),
-  agentChat: invoke('agent:chat'), cancelAgent: invoke('agent:cancel'), onAgentProposal: listen('agent:proposal'),
+  agentModels: invoke('agent:models'), agentChat: invoke('agent:chat'), cancelAgent: invoke('agent:cancel'), onAgentProposal: listen('agent:proposal'),
   onAgentProgress: listen('agent:progress'),
   onAgentApproval: listen('agent:approval'), approveAgent: invoke('agent:approve'),
   xveiCapabilities: invoke('xvei:capabilities'), xveiAction: invoke('xvei:action'),

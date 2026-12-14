@@ -364,7 +364,8 @@ dialog .profile-form fieldset > .dialog-actions {
 .agent-context { font-size: 12px; color: var(--muted); }
 .agent-context summary { cursor: pointer; }
 .agent-sidebar .agent-server select { padding: 6px 9px; }
-.agent-sidebar .agent-composer { margin-top: auto; }
+.agent-sidebar .agent-inputs { margin-top: auto; flex-wrap: wrap; }
+.agent-sidebar .agent-file { white-space: normal; overflow-wrap: anywhere; }
 .agent-sidebar .agent-composer textarea { min-height: 56px; max-height: 160px; resize: vertical; font-weight: 400; }
 .agent-sidebar .dialog-actions { margin-top: 0; flex: none; }
 .agent-sidebar .agent-log { flex: 1 1 0; align-content: start; }
