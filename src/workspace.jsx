@@ -1,5 +1,5 @@
 import React, { lazy, Suspense, useContext, useEffect, useMemo, useRef, useState } from 'react';
-import { Activity, ArrowRight, BookOpen, Cable, Check, ChevronRight, CircleEllipsis, Clock3, FileCode2,
+import { Activity, LayoutGrid, ArrowRight, BookOpen, Cable, Check, ChevronRight, CircleEllipsis, Clock3, FileCode2,
   GitCompareArrows, LoaderCircle, Lock, Network, Play, Plus, RefreshCw, RotateCcw, Save, Server, Square, SquareTerminal, Waves } from 'lucide-react';
 import { diffLines } from 'diff';
 import { inspectConfig } from '../app/config.mjs';
@@ -102,11 +102,11 @@ export function Workspace({ profile, dark, report, visible, connected, markDirty
       <button onClick={() => void refresh()} disabled={loading || xveiBusy} title="Обновить список служб"><RefreshCw size={17} className={loading ? 'spin' : ''} /><span>Обновить</span></button>
     </div>
     <nav className="workspace-nav" aria-label="Управление сервером">
-      <button className={screen === 'overview' ? 'active' : ''} disabled={xveiBusy} onClick={() => setScreen('overview')}><Activity size={17} />Обзор</button>
-      <button disabled={xveiBusy} className={screen === 'xvei' ? 'active' : ''} onClick={() => setScreen('xvei')}><Cable size={17} />Установка / XVEI</button>
-      <button disabled={xveiBusy} className={screen === 'ufw' ? 'active' : ''} onClick={() => setScreen('ufw')}><Lock size={16} />UFW</button>
-      <button disabled={xveiBusy} className={screen === 'socks' ? 'active' : ''} onClick={() => { setWithSocksTests(true); setScreen('socks'); }}><Activity size={16} />Тесты SOCKS</button>
-      <button disabled={xveiBusy} className={screen === 'ssh' ? 'active terminal-tab' : 'terminal-tab'} onClick={() => { setWithTerminal(true); setScreen('ssh'); }}><SquareTerminal size={17} />SSH</button>
+      <button aria-current={screen === 'overview' ? 'page' : undefined} disabled={xveiBusy} onClick={() => setScreen('overview')}><LayoutGrid size={17} />Обзор</button>
+      <button disabled={xveiBusy} aria-current={screen === 'xvei' ? 'page' : undefined} onClick={() => setScreen('xvei')}><Cable size={17} />Установка / XVEI</button>
+      <button disabled={xveiBusy} aria-current={screen === 'ufw' ? 'page' : undefined} onClick={() => setScreen('ufw')}><Lock size={16} />UFW</button>
+      <button disabled={xveiBusy} aria-current={screen === 'socks' ? 'page' : undefined} onClick={() => { setWithSocksTests(true); setScreen('socks'); }}><Activity size={16} />Тесты SOCKS</button>
+      <button disabled={xveiBusy} aria-current={screen === 'ssh' ? 'page' : undefined} className="terminal-tab" onClick={() => { setWithTerminal(true); setScreen('ssh'); }}><SquareTerminal size={17} />SSH</button>
     </nav>
     {error && <p role="alert" className="banner error">{error}</p>}
     {connected && proposals.length > 0 && <section className="data-card agent-proposals" aria-label="Предложения AI">
@@ -120,7 +120,7 @@ export function Workspace({ profile, dark, report, visible, connected, markDirty
     </section>}
     <div hidden={screen !== 'overview'}>
       <div className="section-toolbar"><div className="section-title"><h2>Службы</h2><span className="count">{services.length}</span></div>
-        <button className="primary" onClick={() => setScreen('xvei')}><Plus size={16} />Установить / добавить службу</button>
+        {!!services.length && <button className="primary" onClick={() => setScreen('xvei')}><Plus size={16} />Добавить службу</button>}
       </div>
       {services.length ? <div className="service-grid">
         {services.map(service => {
@@ -128,11 +128,11 @@ export function Workspace({ profile, dark, report, visible, connected, markDirty
           return <button className="service-card" key={service.id} onClick={() => open(service)}>
             <div className="service-card-top"><span className="service-symbol"><Icon size={22} /></span><span className={'pill ' + service.state}><i className={'status-dot ' + (service.state === 'active' ? 'ready' : service.state)} />{statusLabel(service)}</span></div>
             <strong>{service.name}</strong><small>{service.label}</small>
-            <span className="card-bottom"><span>{service.runtime === 'systemd' ? 'systemd' : 'Docker'}{service.readOnly && <Lock size={13} />}</span><ArrowRight size={17} /></span>
+            <span className="card-bottom"><span>{service.runtime === 'systemd' ? 'systemd' : 'Docker'}{service.readOnly && <Lock size={13} aria-label="Только чтение" />}</span><ArrowRight size={17} /></span>
           </button>;
         })}
       </div> : <div className="blank compact"><Server size={29} /><h2>{loading ? 'Поиск служб…' : 'Поддерживаемые службы не найдены'}</h2><p>{scanned ? 'Выберите службу: панель установит компоненты и применит настройки через XVEI.' : 'Панель проверяет службы на сервере.'}</p>
-        {!loading && <button onClick={() => setScreen('xvei')}><Plus size={16} />Установить службу</button>}</div>}
+        {!loading && <button className="primary" onClick={() => setScreen('xvei')}><Plus size={16} />Установить службу</button>}</div>}
     </div>
     {services.filter(service => visited.includes(service.id)).map(service =>
       <div key={service.id} hidden={screen !== service.id}>

@@ -125,7 +125,7 @@ export function AgentChat({ servers, initialServer, settings, proposals, close, 
   const disconnected = serverId && !servers.some(profile => profile.id === serverId);
   return <aside className="agent-sidebar" hidden={collapsed} aria-label="AI агент" style={{ fontSize: scale + '%', width }}>
     <div className="agent-resizer" role="separator" aria-label="Ширина панели агента" aria-orientation="vertical" tabIndex={0}
-      onKeyDown={event => { if (['ArrowLeft', 'ArrowRight'].includes(event.key)) { event.preventDefault(); resize(width + (event.key === 'ArrowLeft' ? 20 : -20)); } }}
+      onKeyDown={event => { if (['ArrowLeft', 'ArrowRight'].includes(event.key)) { event.preventDefault(); resize(event.currentTarget.parentElement.offsetWidth + (event.key === 'ArrowLeft' ? 20 : -20)); } }}
       onPointerDown={event => event.currentTarget.setPointerCapture(event.pointerId)}
       onPointerMove={event => { if (event.currentTarget.hasPointerCapture(event.pointerId)) resize(innerWidth - event.clientX); }}
       onPointerUp={event => event.currentTarget.releasePointerCapture(event.pointerId)} />
