@@ -102,15 +102,15 @@ export async function discover(session) {
     ['wg-quick@*.service', 'awg-quick@*.service']);
   const vpnNames = [...new Set(vpnUnits.split(/\r?\n/).map(line => line.trim().split(/\s+/)[0])
     .filter(unit => /^(?:wg|awg)-quick@[\w=+.-]{1,15}\.service$/.test(unit)))];
-  const text = await checked(session, 'props=$1; shift; LC_ALL=C systemctl show -p "$props" -- "$@" 2>/dev/null || true',
+  const systemd = await execute(session, 'props=$1; shift; LC_ALL=C systemctl show -p "$props" -- "$@"',
     [serviceProperties, ...Object.values(candidates).flat(), ...vpnNames, 'x-ui.service', '3x-ui.service']);
-  const units = text.trim().split(/\r?\n\r?\n/).map(block => Object.fromEntries(block.split(/\r?\n/)
+  const units = systemd.stdout.trim().split(/\r?\n\r?\n/).map(block => Object.fromEntries(block.split(/\r?\n/)
     .filter(line => line.includes('=')).map(line => [line.slice(0, line.indexOf('=')), unescapeSystemd(line.slice(line.indexOf('=') + 1))])))
     .filter(unit => unit.LoadState === 'loaded');
   const externalXray = units.some(unit => ['x-ui.service', '3x-ui.service'].includes(unit.Id));
-  const xveiState = await execute(session, 'for name in hysteria2 naive turnable; do [ ! -e "/var/lib/xvei/managed/$name" ] || printf "%s\n" "$name"; done; if [ -f /usr/local/etc/xray/xvei-state.json ] && command -v python3 >/dev/null; then python3 -c "$1"; fi',
+  const xveiState = await checked(session, 'for name in hysteria2 naive turnable; do [ ! -e "/var/lib/xvei/managed/$name" ] || printf "%s\n" "$name"; done; if [ -f /usr/local/etc/xray/xvei-state.json ] && command -v python3 >/dev/null; then python3 -c "$1"; fi',
     ['import json\ns=json.load(open("/usr/local/etc/xray/xvei-state.json"))\nprint("\\n".join(k for k in ("hysteria2", "naive", "turnable") if s.get(k)))'], { sudo: true });
-  const generated = new Set(xveiState.stdout.trim().split(/\s+/));
+  const generated = new Set(xveiState.trim().split(/\s+/));
   const result = [];
   for (const unit of units.filter(unit => vpnNames.includes(unit.Id))) {
     result.push(unitService(unit, unit.Id.startsWith('awg-') ? 'amneziawg' : 'wireguard', false));
@@ -136,6 +136,9 @@ export async function discover(session) {
   for (const line of docker.stdout.trim().split(/\r?\n/).filter(Boolean)) {
     const service = dockerService(JSON.parse(line));
     if (service) result.push(service);
+  }
+  if (!result.length && systemd.code !== 0 && !systemd.stdout.includes('LoadState=')) {
+    throw new Error('Проверьте доступ к systemd и Docker. ' + systemd.stderr);
   }
   return [...new Map(result.map(service => [service.id, service])).values()];
 }

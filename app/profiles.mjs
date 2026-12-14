@@ -2,6 +2,7 @@ import { app, safeStorage } from 'electron';
 import { readFile, mkdir, rename, writeFile, rm } from 'node:fs/promises';
 import { randomUUID } from 'node:crypto';
 import { join } from 'node:path';
+import { isIP } from 'node:net';
 
 const profiles = new Map();
 let writeQueue = Promise.resolve();
@@ -11,14 +12,18 @@ let vaultError = '';
 export function sanitizeProfile(input, previous) {
   const bounded = (value, limit) => typeof value === 'string' ? value.slice(0, limit) : '';
   const port = Number(input.port);
-  const host = bounded(input.host, 253).trim();
-  const username = bounded(input.username, 128).trim();
+  const host = typeof input.host === 'string' ? input.host.trim() : '';
+  const username = typeof input.username === 'string' ? input.username.trim() : '';
   const auth = input.auth === 'key' ? 'key' : 'password';
-  const keyPath = auth === 'key' ? bounded(input.keyPath, 4096) : '';
-  if (!host || !/^[a-z0-9_.:%-]+$/i.test(host)) throw new Error('Введите IP-адрес или имя сервера.');
+  const keyPath = auth === 'key' && typeof input.keyPath === 'string' ? input.keyPath : '';
+  if (host.length > 253 || (!isIP(host) && (/^[0-9.]+$/.test(host) ||
+      !host.replace(/\.$/, '').split('.').every(part => /^(?!-)[a-z0-9_-]{1,63}(?<!-)$/i.test(part))))) {
+    throw new Error('Введите IP-адрес или имя хоста без протокола и порта, например server.example.com.');
+  }
   if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error('Порт должен быть от 1 до 65535.');
-  if (!username || /[\u0000-\u001f]/.test(username)) throw new Error('Укажите SSH-логин.');
-  if (auth === 'key' && !keyPath) throw new Error('Выберите файл закрытого ключа.');
+  if (!username || username.length > 128 || /[\u0000-\u001f]/.test(username)) throw new Error('Укажите SSH-логин до 128 символов.');
+  if (auth === 'key' && (!keyPath.trim() || keyPath.length > 4096 || keyPath.includes('\0'))) throw new Error('Выберите файл закрытого ключа.');
+  if (input.secret?.length > 4096 || input.sudoSecret?.length > 4096) throw new Error('Пароль длиннее 4096 символов.');
   const sameHost = previous?.host === host && previous.port === port;
   const sameLogin = sameHost && previous.username === username;
   const sameAuth = sameLogin && previous.auth === auth && previous.keyPath === keyPath;
@@ -44,15 +49,17 @@ export function publicProfile(p) {
 export async function openVault() {
   const linux = process.platform === 'linux';
   try {
-    available = linux
-      ? safeStorage.isEncryptionAvailable() && ['gnome_libsecret', 'kwallet', 'kwallet5', 'kwallet6']
-          .includes(safeStorage.getSelectedStorageBackend())
-      : await safeStorage.isAsyncEncryptionAvailable();
+    // Electron 43 can initialize the async encryptor even without a usable Linux keyring.
+    available = await safeStorage.isAsyncEncryptionAvailable() && (!linux || (safeStorage.isEncryptionAvailable() &&
+      ['gnome_libsecret', 'kwallet', 'kwallet5', 'kwallet6'].includes(safeStorage.getSelectedStorageBackend())));
     if (!available) return;
     const ciphertext = await readFile(vaultPath());
-    const raw = linux ? safeStorage.decryptString(ciphertext) : (await safeStorage.decryptStringAsync(ciphertext)).result;
+    const { result: raw } = await safeStorage.decryptStringAsync(ciphertext);
     const records = JSON.parse(raw);
-    if (!Array.isArray(records)) throw new Error('Invalid vault');
+    if (!Array.isArray(records) || new Set(records.map(p => p.id)).size !== records.length ||
+        records.some(p => !p.id || !['host', 'label', 'username'].every(key => typeof p[key] === 'string'))) {
+      throw new Error('Invalid vault');
+    }
     for (const profile of records) profiles.set(profile.id, profile);
   } catch (error) {
     if (error.code === 'ENOENT') return;
@@ -67,7 +74,7 @@ async function persist() {
   if (!available) return;
   const payload = JSON.stringify([...profiles.values()].filter(p => p.persistent));
   const save = writeQueue.catch(() => {}).then(async () => {
-    const encrypted = process.platform === 'linux' ? safeStorage.encryptString(payload) : await safeStorage.encryptStringAsync(payload);
+    const encrypted = await safeStorage.encryptStringAsync(payload);
     const path = vaultPath();
     const temporary = path + '.' + randomUUID();
     await mkdir(app.getPath('userData'), { recursive: true, mode: 0o700 });

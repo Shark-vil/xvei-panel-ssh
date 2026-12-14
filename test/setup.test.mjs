@@ -18,6 +18,12 @@ function xveiSession(commands, response) {
   } } };
 }
 
+test('invalid XVEI help never triggers a fresh installation', async () => {
+  const commands = [];
+  await assert.rejects(runXvei(xveiSession(commands, () => 'unexpected output'), 'install'), /xvei help/);
+  assert.equal(commands.length, 1);
+});
+
 test('a fresh XVEI setup passes domain, email and firewall consent in the installation command', async () => {
   const commands = [];
   const session = xveiSession(commands, command => {

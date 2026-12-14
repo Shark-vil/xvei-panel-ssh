@@ -2,6 +2,45 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { discover, dockerService, serviceAction } from '../app/services.mjs';
 import { EventEmitter } from 'node:events';
+import { keepDrafts } from '../src/service-inventory.mjs';
+
+test('a refresh keeps the original draft separate from missing or retargeted services', () => {
+  const service = { id: 'xray', file: '/old.json', format: 'json5' };
+  const drafts = new Set([service.id]);
+  const changed = { ...service, file: '/new.json' };
+  for (const found of [[], [changed], [{ ...service, format: 'yaml' }]]) {
+    const retained = keepDrafts([service], found, drafts);
+    assert.equal(retained.length, 1);
+    assert.equal(retained[0].file, service.file);
+    assert.equal(retained[0].readOnly, true);
+    assert.equal(retained[0].controllable, false);
+    assert.deepEqual(keepDrafts(retained, [service], drafts), [service]);
+    assert.deepEqual(keepDrafts(retained, found, new Set()), found);
+  }
+});
+
+test('discovery distinguishes a failed systemd query from absent units and still finds Docker services', async () => {
+  let systemd = '';
+  let docker = '';
+  const session = { client: { exec(command, callback) {
+    const channel = new EventEmitter();
+    channel.stderr = new EventEmitter();
+    channel.stderr.setEncoding = () => {};
+    channel.end = () => {
+      const show = command.includes('systemctl show');
+      const output = show ? systemd : command.includes('docker inspect') ? docker : '';
+      if (output) channel.emit('data', Buffer.from(output));
+      channel.emit('close', show ? 1 : 0);
+    };
+    callback(null, channel);
+  } } };
+  await assert.rejects(discover(session), /systemd/);
+  systemd = 'Id=xray.service\nLoadState=not-found';
+  assert.deepEqual(await discover(session), []);
+  systemd = '';
+  docker = JSON.stringify({ Id: 'b'.repeat(64), Name: '/warp-xray', State: { Running: true } });
+  assert.equal((await discover(session))[0].kind, 'warp');
+});
 
 test('discovery enables editing the stock NaïveProxy Caddyfile with DynamicUser', async () => {
   const bin = '/usr/local/bin/xvei-naive-caddy';

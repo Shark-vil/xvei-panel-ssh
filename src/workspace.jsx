@@ -1,9 +1,10 @@
 import React, { lazy, Suspense, useContext, useEffect, useMemo, useRef, useState } from 'react';
-import { Activity, LayoutGrid, ArrowRight, BookOpen, Cable, Check, ChevronRight, CircleEllipsis, Clock3, FileCode2,
-  GitCompareArrows, LoaderCircle, Lock, Network, Play, Plus, RefreshCw, RotateCcw, Save, Server, Square, SquareTerminal, Waves } from 'lucide-react';
+import { Activity, LayoutGrid, BookOpen, Cable, Check, ChevronRight, CircleEllipsis, Clock3, FileCode2,
+  GitCompareArrows, LoaderCircle, Lock, Network, Pencil, Play, Plus, RefreshCw, RotateCcw, Save, Server, Square, SquareTerminal, Waves } from 'lucide-react';
 import { diffLines } from 'diff';
 import { inspectConfig } from '../app/config.mjs';
-import { Modal } from './dialogs.jsx';
+import { Modal, address } from './dialogs.jsx';
+import { keepDrafts } from './service-inventory.mjs';
 import { XrayForms } from './xray-forms.jsx';
 import { XveiManagement } from './xvei-management.jsx';
 import { Firewall } from './firewall.jsx';
@@ -17,7 +18,7 @@ const Terminal = lazy(() => import('./terminal.jsx').then(module => ({ default: 
 const icons = { xray: Network, xdns: Cable, vaydns: Cable, hysteria: Waves, naive: Network, turnable: CircleEllipsis,
   wireguard: Cable, amneziawg: Cable, 'wireguard-wss': Cable, warp: Waves, tor: Network };
 const statuses = { active: 'Работает', inactive: 'Остановлена', failed: 'Ошибка', activating: 'Запуск', deactivating: 'Остановка',
-  running: 'Работает', exited: 'Остановлена', created: 'Создана', restarting: 'Перезапуск', dead: 'Ошибка', paused: 'Приостановлена' };
+  missing: 'Недоступна', running: 'Работает', exited: 'Остановлена', created: 'Создана', restarting: 'Перезапуск', dead: 'Ошибка', paused: 'Приостановлена' };
 const statusLabel = service => statuses[service.state] || service.state || 'Неизвестно';
 const serviceActions = { start: 'Запустить службу', stop: 'Остановить службу', restart: 'Перезапустить службу' };
 
@@ -26,7 +27,10 @@ export function Workspace({ profile, dark, report, visible, connected, markDirty
   const [loading, setLoading] = useState(true);
   const [screen, setScreen] = useState('overview');
   const [visited, setVisited] = useState([]);
-  const [scanned, setScanned] = useState(false);
+  const [filter, setFilter] = useState('all');
+  const [withFirewall, setWithFirewall] = useState(false);
+  const [pollError, setPollError] = useState('');
+  const workspace = useRef(null);
   const [error, setError] = useState('');
   const [withTerminal, setWithTerminal] = useState(false);
   const [withSocksTests, setWithSocksTests] = useState(false);
@@ -38,8 +42,10 @@ export function Workspace({ profile, dark, report, visible, connected, markDirty
   const [xveiRequest, setXveiRequest] = useState(null);
   const proposal = proposals.find(item => item.id === reviewId);
   const drafts = useRef(new Set());
-  const scanning = useRef(false);
+  const scanning = useRef(null);
+  const [firewallDirty, setFirewallDirty] = useState(false);
   const recordDraft = React.useCallback((id, service, dirty) => {
+    if (service === 'ufw') setFirewallDirty(dirty);
     if (dirty) drafts.current.add(service);
     else drafts.current.delete(service);
     markDirty(id, service, dirty);
@@ -47,39 +53,55 @@ export function Workspace({ profile, dark, report, visible, connected, markDirty
 
   async function refresh() {
     if (scanning.current) return;
-    scanning.current = true;
+    const request = Symbol();
+    scanning.current = request;
     setLoading(true);
+    setPollError('');
     setError('');
     try {
       const [found, xvei] = await Promise.all([api.inventory(profile.id), api.xveiCapabilities(profile.id)
         .then(value => ({ value, error: '' }), error => ({ value: null, error: error.message }))]);
-      setServices(found);
+      if (scanning.current !== request) return;
+      const next = keepDrafts(services, found, drafts.current);
+      setServices(next);
       setCapabilities(xvei.value);
       setXveiError(xvei.error);
-      setScanned(true);
       setRevision(current => current + 1);
-      setScreen(current => ['ssh', 'socks', 'xvei', 'ufw'].includes(current) || found.some(service => service.id === current) ? current : 'overview');
-    } catch (error) { setError(error.message); }
-    finally { scanning.current = false; setLoading(false); }
+      setScreen(current => ['ssh', 'socks', 'xvei', 'ufw'].includes(current) || next.some(service => service.id === current) ? current : 'overview');
+    } catch (error) {
+      if (scanning.current === request) setError(error.message);
+    } finally {
+      if (scanning.current === request) { scanning.current = null; setLoading(false); }
+    }
   }
-  useEffect(() => { if (connected) void refresh(); }, [profile.id, connected]);
   useEffect(() => {
-    if (!connected || !visible || screen !== 'overview' || !services.length) return;
+    if (connected) void refresh();
+    else { setCapabilities(null); setLoading(true); setXveiRequest(null); }
+    return () => { scanning.current = null; };
+  }, [profile.id, connected]);
+  useEffect(() => { workspace.current.closest('.work-host').scrollTop = 0; }, [screen]);
+  useEffect(() => {
+    if (!connected || !visible || loading || error || screen !== 'overview' || !services.length) return;
     let current = true;
     let pending = false;
     const poll = async () => {
       if (pending) return;
       pending = true;
-      const states = await Promise.all(services.map(async service => [service.id,
-        await api.serviceState(profile.id, service.id).catch(() => '')]));
-      if (current) setServices(previous => previous.map(service => ({ ...service, state: states.find(([id]) => id === service.id)?.[1] ?? service.state })));
+      const states = await Promise.all(services.filter(service => !service.stale).map(async service => {
+        try { return { id: service.id, state: await api.serviceState(profile.id, service.id) }; }
+        catch (error) { return { id: service.id, state: '', error: error.message }; }
+      }));
+      if (current) {
+        setPollError(states.find(item => item.error)?.error || '');
+        setServices(previous => previous.map(service => ({ ...service, state: states.find(item => item.id === service.id)?.state ?? service.state })));
+      }
       pending = false;
     };
     void poll();
     const timer = setInterval(poll, 5000);
     window.addEventListener('focus', poll);
     return () => { current = false; clearInterval(timer); window.removeEventListener('focus', poll); };
-  }, [profile.id, connected, visible, screen, services.map(service => service.id).join('\n')]);
+  }, [profile.id, connected, visible, screen, loading, error, revision]);
 
   function open(service) {
     setVisited(previous => previous.includes(service.id) ? previous : [...previous, service.id]);
@@ -87,7 +109,7 @@ export function Workspace({ profile, dark, report, visible, connected, markDirty
   }
 
   function review(item) {
-    if (item.kind === 'xvei') setScreen('xvei');
+    if (item.kind === 'xvei') { setXveiRequest(null); setScreen('xvei'); }
     else {
       const service = services.find(service => service.id === item.serviceId);
       if (!service) { report('Служба не найдена. Обновите список служб.'); return; }
@@ -96,19 +118,26 @@ export function Workspace({ profile, dark, report, visible, connected, markDirty
     setReviewId(item.id);
   }
 
-  return <div className="workspace">
+  const running = services.filter(service => service.state === 'active' || service.state === 'running');
+  const other = services.filter(service => !running.includes(service));
+  const shown = filter === 'all' ? services : filter === 'running' ? running : other;
+
+  return <div className="workspace" ref={workspace}>
     <div className="workspace-heading">
-      <div className="workspace-identity"><div className="workspace-icon"><Server size={25} /></div><div><h1>{profile.label}</h1><p>{profile.username}@{profile.host}:{profile.port} <span>·</span> SSH</p></div></div>
+      <div className="workspace-identity"><div className="workspace-icon"><Server size={25} /></div><div><h1>{profile.label}</h1><p>{address(profile)} <span>·</span> {profile.privilege === 'sudo' ? 'sudo' : 'SSH'}</p></div></div>
       <button onClick={() => void refresh()} disabled={loading || xveiBusy} title="Обновить список служб"><RefreshCw size={17} className={loading ? 'spin' : ''} /><span>Обновить</span></button>
     </div>
     <nav className="workspace-nav" aria-label="Управление сервером">
-      <button aria-current={screen === 'overview' ? 'page' : undefined} disabled={xveiBusy} onClick={() => setScreen('overview')}><LayoutGrid size={17} />Обзор</button>
-      <button disabled={xveiBusy} aria-current={screen === 'xvei' ? 'page' : undefined} onClick={() => setScreen('xvei')}><Cable size={17} />Установка / XVEI</button>
-      <button disabled={xveiBusy} aria-current={screen === 'ufw' ? 'page' : undefined} onClick={() => setScreen('ufw')}><Lock size={16} />UFW</button>
+      <button aria-current={screen === 'overview' ? 'page' : undefined} className={services.some(service => service.id === screen) ? 'parent-section' : ''} disabled={xveiBusy} onClick={() => setScreen('overview')}><LayoutGrid size={17} />Обзор</button>
+      <button disabled={xveiBusy} aria-current={screen === 'xvei' ? 'page' : undefined} onClick={() => { setXveiRequest(null); setScreen('xvei'); }}><Cable size={17} />Установка / XVEI</button>
+      <button disabled={xveiBusy} aria-current={screen === 'ufw' ? 'page' : undefined} onClick={() => { setWithFirewall(true); setScreen('ufw'); }}><Lock size={16} />UFW{firewallDirty && <Pencil size={13} aria-label="Есть изменения" />}</button>
       <button disabled={xveiBusy} aria-current={screen === 'socks' ? 'page' : undefined} onClick={() => { setWithSocksTests(true); setScreen('socks'); }}><Activity size={16} />Тесты SOCKS</button>
-      <button disabled={xveiBusy} aria-current={screen === 'ssh' ? 'page' : undefined} className="terminal-tab" onClick={() => { setWithTerminal(true); setScreen('ssh'); }}><SquareTerminal size={17} />SSH</button>
+      <button disabled={xveiBusy} aria-current={screen === 'ssh' ? 'page' : undefined} className="terminal-tab" onClick={() => { setWithTerminal(true); setScreen('ssh'); }}><SquareTerminal size={17} />Терминал</button>
     </nav>
-    {error && <p role="alert" className="banner error">{error}</p>}
+    {error && <div role="alert" className="banner error scan-error">
+      <span><strong>Не удалось обновить список служб.</strong> {error} {services.length > 0 && 'Показаны данные последней проверки.'}</span>
+      <button onClick={() => void refresh()}>Повторить</button>
+    </div>}
     {connected && proposals.length > 0 && <section className="data-card agent-proposals" aria-label="Предложения AI">
       <h3>Предложения AI</h3>
       {proposals.map(item => <div className="data-row" key={item.id}>
@@ -119,32 +148,51 @@ export function Workspace({ profile, dark, report, visible, connected, markDirty
       </div>)}
     </section>}
     <div hidden={screen !== 'overview'}>
-      <div className="section-toolbar"><div className="section-title"><h2>Службы</h2><span className="count">{services.length}</span></div>
-        {!!services.length && <button className="primary" onClick={() => setScreen('xvei')}><Plus size={16} />Добавить службу</button>}
-      </div>
-      {services.length ? <div className="service-grid">
-        {services.map(service => {
-          const Icon = icons[service.kind];
-          return <button className="service-card" key={service.id} onClick={() => open(service)}>
-            <div className="service-card-top"><span className="service-symbol"><Icon size={22} /></span><span className={'pill ' + service.state}><i className={'status-dot ' + (service.state === 'active' ? 'ready' : service.state)} />{statusLabel(service)}</span></div>
-            <strong>{service.name}</strong><small>{service.label}</small>
-            <span className="card-bottom"><span>{service.runtime === 'systemd' ? 'systemd' : 'Docker'}{service.readOnly && <Lock size={13} aria-label="Только чтение" />}</span><ArrowRight size={17} /></span>
-          </button>;
-        })}
-      </div> : <div className="blank compact"><Server size={29} /><h2>{loading ? 'Поиск служб…' : 'Поддерживаемые службы не найдены'}</h2><p>{scanned ? 'Выберите службу: панель установит компоненты и применит настройки через XVEI.' : 'Панель проверяет службы на сервере.'}</p>
-        {!loading && <button className="primary" onClick={() => setScreen('xvei')}><Plus size={16} />Установить службу</button>}</div>}
+      {pollError && <p role="alert" className="banner warning">Не удалось проверить состояние некоторых служб. {pollError}</p>}
+      {services.length ? <>
+        <div className="section-toolbar service-filters">
+          <h2>Службы</h2>
+          <div role="group" aria-label="Фильтр служб">
+            {[['all', 'Все', services], ['running', 'Работают', running], ['other', 'Остальные', other]].map(([key, title, list]) =>
+              <button key={key} aria-pressed={filter === key} onClick={() => setFilter(key)}>{title} {list.length}</button>)}
+          </div>
+          <button disabled={loading || !!error} onClick={() => { setXveiRequest(null); setScreen('xvei'); }}><Plus size={16} />Добавить службу</button>
+        </div>
+        {shown.length ? <div className="service-list" aria-busy={loading}>
+          {shown.map(service => {
+            const Icon = icons[service.kind];
+            return <button className="service-card" key={service.id} onClick={() => open(service)}>
+              <span className="service-symbol"><Icon size={20} /></span>
+              <span className="service-name"><strong>{service.name}</strong><small>{service.label}</small></span>
+              <span className="service-runtime">{service.runtime === 'systemd' ? 'systemd' : 'Docker'}</span>
+              <span className="service-mode">{drafts.current.has(service.id) ? <span className="draft-tag">Черновик</span> :
+                !service.file ? <><BookOpen size={14} />Журнал</> : service.readOnly ? <><Lock size={14} />Просмотр</> : <><FileCode2 size={14} />Конфигурация</>}</span>
+              <span className={'pill ' + service.state}><i className={'status-dot ' + (service.state === 'active' ? 'ready' : service.state)} />{statusLabel(service)}</span>
+              <ChevronRight size={17} />
+            </button>;
+          })}
+        </div> : <div className="blank"><p>Нет служб с таким состоянием.</p><button onClick={() => setFilter('all')}>Показать все</button></div>}
+      </> : !error && <div className="blank compact" role="status">
+        {loading ? <><LoaderCircle size={26} className="spin" /><h2>Поиск служб…</h2></> : <>
+          <Server size={29} /><h2>Поддерживаемые службы не найдены</h2>
+          <p>Проверьте установку вручную в терминале или добавьте службу через XVEI.</p>
+          <button className="primary" onClick={() => { setXveiRequest(null); setScreen('xvei'); }}><Plus size={16} />Установить службу</button>
+        </>}
+      </div>}
     </div>
     {services.filter(service => visited.includes(service.id)).map(service =>
-      <div key={service.id} hidden={screen !== service.id}>
+      <div key={JSON.stringify([service.id, service.file, service.format])} hidden={screen !== service.id}>
         <Service profileId={profile.id} serverHost={profile.host} service={service} dark={dark} report={report} refresh={refresh} markDirty={recordDraft} revision={revision}
           serverLabel={profile.label} proposal={proposal?.serviceId === service.id ? proposal : null} dismissProposal={dismissProposal}
-          visible={visible && screen === service.id} owned={capabilities?.owned} openXvei={capabilities && ((action, form) => { setXveiRequest(action ? { action, form } : null); setScreen('xvei'); })} />
+          visible={connected && visible && screen === service.id} unavailable={loading || !!error || service.stale}
+          discard={() => { drafts.current.delete(service.id); setScreen('overview'); void refresh(); }} owned={capabilities?.owned} openXvei={capabilities && ((action, form) => { setXveiRequest(action ? { action, form } : null); setScreen('xvei'); })} />
       </div>)}
-    {screen === 'xvei' && <XveiManagement id={profile.id} capabilities={capabilities} problem={xveiError}
-      services={services} request={xveiRequest} serverLabel={profile.label} proposal={proposal?.kind === 'xvei' ? proposal : null} dismissProposal={dismissProposal}
+    {screen === 'xvei' && loading && !xveiBusy && <p role="status">Проверка XVEI…</p>}
+    {screen === 'xvei' && connected && (xveiBusy || (!loading && !error)) && <XveiManagement id={profile.id} capabilities={capabilities} problem={xveiError}
+      services={services.filter(service => !service.stale)} request={xveiRequest} serverLabel={profile.label} proposal={proposal?.kind === 'xvei' ? proposal : null} dismissProposal={dismissProposal}
       hasDraft={() => Boolean(drafts.current.size)} onBusy={setXveiBusy}
       onMutation={refresh} report={report} />}
-    {screen === 'ufw' && connected && <Firewall id={profile.id} />}
+    {withFirewall && <div hidden={screen !== 'ufw'}><Firewall id={profile.id} connected={connected} markDirty={recordDraft} /></div>}
     {withSocksTests && connected && <div hidden={screen !== 'socks'}><SocksTests id={profile.id} revision={revision} /></div>}
     {withTerminal && connected && <div hidden={screen !== 'ssh'}><Suspense fallback={<p className="muted">Загрузка терминала…</p>}>
       <Terminal id={profile.id} visible={visible && screen === 'ssh'} report={report} />
@@ -167,15 +215,18 @@ function DiffView({ original, draft, prepared }) {
     rows.push(<div key={index} className={part.added ? 'added' : 'removed'}>
       {visible.map((line, i) => <div key={i}><b>{part.added ? '+' : '−'}</b>{line}</div>)}
     </div>);
-    if (count >= 2000) break;
+    if (count >= 2000) {
+      truncated ||= parts.slice(index + 1).some(item => item.added || item.removed);
+      break;
+    }
   }
   return <><pre className="diff">{rows.length ? rows : 'Изменений нет'}</pre>{truncated && <p>Показаны первые 2000 изменённых строк.</p>}</>;
 }
 
-function Service({ profileId, serverHost, serverLabel, service, dark, report, refresh, markDirty, revision, visible, owned, openXvei, proposal, dismissProposal }) {
+function Service({ profileId, serverHost, serverLabel, service, dark, report, refresh, markDirty, revision, visible, unavailable, discard, owned, openXvei, proposal, dismissProposal }) {
   const { save: saveShortcut } = useContext(ShortcutContext);
   const managedVpn = service.runtime === 'docker' && ['amneziawg', 'wireguard', 'wireguard-wss'].includes(service.kind);
-  const operationsOnly = managedVpn || ['vaydns', 'warp', 'tor'].includes(service.kind) && !service.file;
+  const operationsOnly = managedVpn || !service.file;
   const [tab, setTab] = useState(operationsOnly ? 'log' : 'editor');
   const [base, setBase] = useState(null);
   const [draft, setDraft] = useState('');
@@ -190,7 +241,8 @@ function Service({ profileId, serverHost, serverLabel, service, dark, report, re
   const [liveState, setLiveState] = useState('');
   const [stateError, setStateError] = useState('');
   useEffect(() => {
-    if (!visible || busy) return;
+    if (!visible || unavailable) { setLiveState(''); setConfirm(null); return; }
+    if (busy) return;
     let current = true;
     let pending = false;
     const poll = async () => {
@@ -204,10 +256,10 @@ function Service({ profileId, serverHost, serverLabel, service, dark, report, re
     const timer = setInterval(poll, 5000);
     window.addEventListener('focus', poll);
     return () => { current = false; clearInterval(timer); window.removeEventListener('focus', poll); };
-  }, [profileId, service.id, visible, busy]);
+  }, [profileId, service.id, visible, busy, unavailable]);
   const Icon = icons[service.kind];
   const dirty = Boolean(base && draft !== base.text);
-  const readOnly = service.readOnly;
+  const readOnly = service.readOnly || unavailable;
   const canApply = !busy && dirty && !readOnly;
   const configTab = tab === 'editor' || tab === 'forms';
   const isXray = service.kind === 'xray';
@@ -215,7 +267,7 @@ function Service({ profileId, serverHost, serverLabel, service, dark, report, re
   const removeAction = managedVpn ? 'disable' :
     ['warp', 'tor'].includes(service.kind) ? 'remove-proxy' : ownedTag ? 'remove-inbound' : '';
   const geo = useMemo(() => {
-    if (!isXray || !base) return undefined;
+    if (!isXray || !base || unavailable) return undefined;
     const requests = new Map();
     return {
       load(file) {
@@ -236,7 +288,7 @@ function Service({ profileId, serverHost, serverLabel, service, dark, report, re
         return entry.result;
       }
     };
-  }, [profileId, service.id, isXray, base, revision]);
+  }, [profileId, service.id, isXray, base, revision, unavailable]);
   useEffect(() => {
     markDirty(profileId, service.id, dirty);
     return () => markDirty(profileId, service.id, false);
@@ -256,8 +308,11 @@ function Service({ profileId, serverHost, serverLabel, service, dark, report, re
   });
   const listBackups = () => run(async () => setBackups(await api.backups(profileId, service.id)));
   const loadLogs = () => run(async () => setLogs(await api.logs(profileId, service.id)));
-  useEffect(() => { if (service.file && !dirty) void load(); }, [service.id, service.file, revision]);
-  useEffect(() => { if (operationsOnly) void loadLogs(); }, [service.id, operationsOnly]);
+  useEffect(() => {
+    if (unavailable || busy) return;
+    if (service.file && !dirty) void load();
+    else if (operationsOnly) { setTab('log'); void loadLogs(); }
+  }, [service.id, service.file, revision]);
 
   function validDraft() {
     try {
@@ -308,6 +363,7 @@ function Service({ profileId, serverHost, serverLabel, service, dark, report, re
 
   function reviewProposal() {
     if (proposal.kind === 'service') {
+      if (!liveState) { setError('Дождитесь проверки состояния службы.'); return; }
       if (service.controllable === false) { setError('Служба управляется внешней панелью.'); return; }
       setConfirm({ kind: 'action', action: proposal.action, state: liveState, label: serviceActions[proposal.action], proposalId: proposal.id });
       return;
@@ -329,38 +385,38 @@ function Service({ profileId, serverHost, serverLabel, service, dark, report, re
 
   return <section className="service-view">
     <div className="service-header">
-      <div className="workspace-identity"><span className="service-symbol"><Icon size={19} /></span><div><h2>{service.name}</h2><p>{service.label} <span>·</span> {statusLabel({ state: liveState })}</p></div></div>
+      <div className="workspace-identity"><span className="service-symbol"><Icon size={19} /></span><div><h2>{service.name}</h2><p>{service.label} <span>·</span> {service.stale ? statuses.missing : statusLabel({ state: liveState })}</p></div></div>
       <div className="inline service-actions">
-        {isXray && <button disabled={busy || readOnly} onClick={() => setTab('forms')}><Network size={15} />Пользователи / ссылки</button>}
-        {openXvei && <button disabled={busy} onClick={() => openXvei()}><Cable size={15} />Настройки / клиенты</button>}
-        {openXvei && removeAction && <button className="danger-text" disabled={busy} onClick={() => openXvei(removeAction, { kind: service.kind, tag: ownedTag, name: service.name })}>Удалить</button>}
-        {liveState === 'active' ?
+        {openXvei && !unavailable && <button disabled={busy} onClick={() => openXvei()}><Cable size={15} />Настройки / клиенты</button>}
+        {openXvei && !unavailable && removeAction && <button className="danger-text" disabled={busy} onClick={() => openXvei(removeAction, { kind: service.kind, tag: ownedTag, name: service.name })}>Удалить</button>}
+        {!service.stale && <>{liveState === 'active' ?
           <button disabled={busy || service.controllable === false} onClick={() => setConfirm({ kind: 'action', state: liveState, action: 'stop', label: 'Остановить службу' })}><Square size={14} />Остановить</button> :
           <button disabled={busy || service.controllable === false || !['inactive', 'exited', 'failed', 'created', 'dead'].includes(liveState)} onClick={() => setConfirm({ kind: 'action', state: liveState, action: 'start', label: 'Запустить службу' })}><Play size={15} />Запустить</button>}
-        <button disabled={busy || service.controllable === false || liveState !== 'active'} onClick={() => setConfirm({ kind: 'action', state: liveState, action: 'restart', label: 'Перезапустить службу' })}><RotateCcw size={15} />Перезапустить</button>
+        <button disabled={busy || service.controllable === false || liveState !== 'active'} onClick={() => setConfirm({ kind: 'action', state: liveState, action: 'restart', label: 'Перезапустить службу' })}><RotateCcw size={15} />Перезапустить</button></>}
       </div>
     </div>
+    {service.stale && dirty && <button className="danger-text" onClick={() => setConfirm({ kind: 'discard' })}>Сбросить черновик</button>}
     {readOnly && service.reason && <p className="banner warning"><Lock size={16} />{service.reason}</p>}
     {error && <p className="banner error" role="alert">{error}</p>}
     {stateError && <p className="banner error" role="alert">{stateError}</p>}
     {busy && <p role="status"><LoaderCircle size={16} className="spin" /> Выполняется…</p>}
     {geoError && ['editor', 'forms'].includes(tab) && <p className="banner warning" role="status">{geoError}</p>}
-    {proposal && <div className="section-toolbar">
+    {proposal && !unavailable && <div className="section-toolbar">
       <button disabled={busy} onClick={reviewProposal}><GitCompareArrows size={16} />
         {proposal.kind === 'config' ? 'Проверить правку AI' : 'Проверить действие AI'}</button>
     </div>}
     <nav className="segments" aria-label={'Разделы ' + service.name}>
       {!operationsOnly && <button className={tab === 'editor' ? 'active' : ''} onClick={() => setTab('editor')}><FileCode2 size={16} />Конфигурация</button>}
-      {service.kind === 'xray' && service.format !== 'yaml' && <button className={tab === 'forms' ? 'active' : ''} onClick={() => setTab('forms')}><Network size={16} />Подключения и правила</button>}
-      <button className={tab === 'log' ? 'active' : ''} disabled={busy} onClick={() => { setTab('log'); void loadLogs(); }}><BookOpen size={16} />Журнал</button>
-      {service.file && <button className={tab === 'backups' ? 'active' : ''} disabled={busy} onClick={() => { setTab('backups'); void listBackups(); }}><Clock3 size={16} />Копии</button>}
+      {isXray && service.file && service.format !== 'yaml' && <button className={tab === 'forms' ? 'active' : ''} onClick={() => setTab('forms')}><Network size={16} />Пользователи и правила</button>}
+      <button className={tab === 'log' ? 'active' : ''} disabled={busy || unavailable} onClick={() => { setTab('log'); void loadLogs(); }}><BookOpen size={16} />Журнал</button>
+      {service.file && <button className={tab === 'backups' ? 'active' : ''} disabled={busy || unavailable} onClick={() => { setTab('backups'); void listBackups(); }}><Clock3 size={16} />Копии</button>}
       {service.kind === 'xdns' && <button className={tab === 'dns' ? 'active' : ''} onClick={() => setTab('dns')}><Cable size={16} />DNS</button>}
     </nav>
     {configTab && <div className="section-toolbar config-toolbar">
       <code className="file-path" title={service.file}>{service.file || 'Путь к конфигу не определён'}</code>
       <div className="inline">
         {dirty && <span className="draft-tag">Черновик</span>}
-        {service.file && <button className="icon-button" disabled={busy} title="Перечитать файл" aria-label="Перечитать файл" onClick={() => dirty ? setConfirm({ kind: 'reload' }) : void load()}>
+        {service.file && <button className="icon-button" disabled={busy || unavailable} title="Перечитать файл" aria-label="Перечитать файл" onClick={() => dirty ? setConfirm({ kind: 'reload' }) : void load()}>
           {busy ? <LoaderCircle size={16} className="spin" /> : <RefreshCw size={16} />}</button>}
         <button disabled={busy || !base || readOnly} onClick={check}><Check size={16} />Проверить</button>
         <button className="primary" disabled={!canApply} title={saveShortcut} aria-keyshortcuts={saveShortcut} onClick={requestApply}><Save size={16} />Применить</button>
@@ -375,11 +431,11 @@ function Service({ profileId, serverHost, serverLabel, service, dark, report, re
     {tab === 'forms' && base && <XrayForms text={draft} update={setDraft} disabled={readOnly || busy} report={report}
       owned={owned} dark={dark} geo={geo} serverHost={serverHost} />}
     {tab === 'log' && <>
-      <div className="section-toolbar"><h3>Последние записи</h3><button disabled={busy} onClick={() => void loadLogs()}><RefreshCw size={15} />Обновить</button></div>
+      <div className="section-toolbar"><h3>Последние записи</h3><button disabled={busy || unavailable} onClick={() => void loadLogs()}><RefreshCw size={15} />Обновить</button></div>
       <pre className="output">{logs || (busy ? 'Загрузка…' : 'Журнал пуст')}</pre>
     </>}
     {tab === 'backups' && <>
-      <div className="section-toolbar"><h3>Снимки перед применением</h3><button disabled={busy} onClick={() => void listBackups()}><RefreshCw size={15} />Обновить</button></div>
+      <div className="section-toolbar"><h3>Снимки перед применением</h3><button disabled={busy || unavailable} onClick={() => void listBackups()}><RefreshCw size={15} />Обновить</button></div>
       {backups.length ? <ul className="backup-list">{backups.map(backup => <li key={backup}>
         <Clock3 size={16} /><code>{backup}</code>
         <button disabled={busy || readOnly} onClick={() => {
@@ -392,14 +448,15 @@ function Service({ profileId, serverHost, serverLabel, service, dark, report, re
       event.preventDefault();
       void run(async () => setDns(await api.dns(profileId, service.id, domain)));
     }}><label>Домен делегирования<input value={domain} onChange={event => setDomain(event.target.value)} placeholder="t.example.com" required /></label>
-      <button className="primary" disabled={busy}><Activity size={16} />Проверить NS</button>{dns && <pre className="output">{dns}</pre>}</form>}
+      <button className="primary" disabled={busy || unavailable}><Activity size={16} />Проверить NS</button>{dns && <pre className="output">{dns}</pre>}</form>}
     {confirm && (!confirm.proposalId || proposal?.id === confirm.proposalId) && <Modal wide={confirm.kind === 'apply' || confirm.kind === 'result'} title={{
       apply: confirm.proposalId ? 'Подтвердить правку AI' : 'Применить изменения', reload: 'Перечитать конфигурацию', action: confirm.label,
-      result: 'Результат проверки', backup: 'Открыть резервную копию'
+      discard: 'Сбросить черновик', result: 'Результат проверки', backup: 'Открыть резервную копию'
     }[confirm.kind]} onClose={() => setConfirm(null)}>
-      {confirm.proposalId && <p className="muted">{serverLabel} · {service.name}</p>}
+      <p className="muted">{serverLabel} · {service.name}</p>
+      {confirm.kind === 'discard' && <p>Удалить локальные изменения {service.file}? Восстановить их будет нельзя.</p>}
       {confirm.kind === 'apply' && <><p className="diff-heading"><GitCompareArrows size={17} /><code>{service.file}</code></p>
-        {['inactive', 'exited', 'failed', 'created'].includes(service.state) && <p className="banner warning">Служба остановлена. Панель сохранит конфигурацию без запуска службы.</p>}
+        {['inactive', 'exited', 'failed', 'created'].includes(liveState) && <p className="banner warning">Служба остановлена. Панель сохранит конфигурацию без запуска службы.</p>}
         <DiffView original={confirm.current?.text ?? base.text} draft={confirm.proposalId ? proposal.text : draft} prepared={confirm.parts} /></>}
       {confirm.kind === 'action' && <p>{service.name} · {service.label}</p>}
       {confirm.kind === 'result' && <pre className="output">{confirm.message}</pre>}
@@ -408,11 +465,12 @@ function Service({ profileId, serverHost, serverLabel, service, dark, report, re
       <div className="dialog-actions">
         {confirm.proposalId && <button className="push" onClick={() => { dismissProposal(confirm.proposalId); setConfirm(null); }}>Отклонить предложение</button>}
         <button onClick={() => setConfirm(null)}>{confirm.kind === 'result' ? 'Закрыть' : 'Отмена'}</button>
-        {confirm.kind !== 'result' && <button className="primary" onClick={() => {
+        {confirm.kind !== 'result' && <button className={['discard', 'reload'].includes(confirm.kind) || confirm.action === 'stop' ? 'danger' : 'primary'} disabled={unavailable && confirm.kind !== 'discard'} onClick={() => {
           const current = confirm;
           if (current.kind === 'apply') return current.proposalId ?
             performApply(proposal.text, current.current.hash, current.proposalId) : performApply();
           setConfirm(null);
+          if (current.kind === 'discard') { setDraft(base.text); discard(); }
           if (current.kind === 'reload') void load();
           if (current.kind === 'backup') void openBackup(current.backup);
           if (current.kind === 'action') void run(async () => {
@@ -422,7 +480,7 @@ function Service({ profileId, serverHost, serverLabel, service, dark, report, re
               report('Действие службы выполнено: ' + current.label, 'success');
             } finally { await refresh(); }
           });
-        }}>{confirm.kind === 'apply' ? 'Применить' : 'Подтвердить'}</button>}
+        }}>{confirm.label || ({ apply: 'Применить', discard: 'Сбросить', reload: 'Сбросить и перечитать', backup: 'Заменить черновик' })[confirm.kind]}</button>}
       </div>
     </Modal>}
   </section>;

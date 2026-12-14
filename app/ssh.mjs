@@ -1,10 +1,12 @@
 import { createHash, randomBytes } from 'node:crypto';
+import { createConnection } from 'node:net';
 import ssh2 from 'ssh2';
 import { privateKeyAt } from './keys.mjs';
 
 export const quote = value => "'" + String(value).replaceAll("'", "'\\''") + "'";
 
-export async function connect(profile, credentials, trusted, onEnd) {
+export async function connect(profile, credentials, trusted, onEnd, signal) {
+  signal?.throwIfAborted();
   const client = new ssh2.Client();
   let observed;
   const secret = credentials.secret || profile.secret;
@@ -19,13 +21,21 @@ export async function connect(profile, credentials, trusted, onEnd) {
   };
   if (profile.auth === 'key') Object.assign(config, await privateKeyAt(profile.keyPath, secret));
   else config.password = secret;
+  signal?.throwIfAborted();
+  const sock = createConnection({ host: profile.host, port: profile.port, signal });
+  // ssh2 ends the writable side on SSH_DISCONNECT even if the peer never sends TCP EOF.
+  sock.once('finish', () => sock.destroy());
   let session;
   return new Promise((resolve, reject) => {
     client.on('error', error => {
+      sock.destroy();
       if (session) return;
-      client.destroy();
       if (observed && !pinned && observed !== trusted) resolve({ trust: observed });
       else if (pinned && observed && pinned !== observed) reject(new Error('Ключ SSH-сервера изменился. Проверьте его вне приложения.'));
+      else if (error.level === 'client-authentication') reject(new Error('Сервер отклонил вход. Проверьте логин, пароль или ключ SSH.'));
+      else if (error.level === 'client-timeout' || error.code === 'ETIMEDOUT') reject(new Error('Сервер не ответил вовремя. Проверьте адрес, порт и доступность SSH.'));
+      else if (error.code === 'ECONNREFUSED') reject(new Error('Сервер отклонил соединение. Проверьте порт и запуск службы SSH.'));
+      else if (error.code === 'ENOTFOUND') reject(new Error('Не удалось найти сервер. Проверьте имя хоста и настройки DNS.'));
       else reject(error);
     });
     client.once('ready', () => {
@@ -41,7 +51,7 @@ export async function connect(profile, credentials, trusted, onEnd) {
         reject(new Error('Сервер закрыл SSH-соединение.'));
       }
     });
-    try { client.connect(config); } catch (error) { reject(error); }
+    try { client.connect({ ...config, sock }); } catch (error) { sock.destroy(); reject(error); }
   });
 }
 

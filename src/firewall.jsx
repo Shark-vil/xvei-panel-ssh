@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from 'react';
 
-export function Firewall({ id }) {
+export function Firewall({ id, connected, markDirty }) {
   const [state, setState] = useState(null);
   const [port, setPort] = useState('');
   const [protocol, setProtocol] = useState('tcp');
@@ -20,12 +20,19 @@ export function Firewall({ id }) {
     finally { setBusy(false); }
   }
   function refresh() {
+    setPreview(null);
     return run(async () => {
       setState(await window.panel.firewall(id, 'status'));
-      setPreview(null);
     });
   }
-  useEffect(() => { void refresh(); }, [id]);
+  useEffect(() => {
+    setState(null);
+    if (connected) void refresh();
+  }, [id, connected]);
+  useEffect(() => {
+    markDirty(id, 'ufw', changes.length > 0);
+    return () => markDirty(id, 'ufw', false);
+  }, [id, markDirty, changes.length > 0]);
 
   function add(change) {
     setChanges(previous => [...previous, change]);
@@ -34,7 +41,7 @@ export function Firewall({ id }) {
   const target = port + '/' + protocol;
   const needsConfirmation = preview?.some((item, index) => selected[index] && item.ssh);
   return <section className="service-view profile-form">
-    <div className="section-toolbar"><h2>Правила UFW</h2><button disabled={busy} onClick={refresh}>Обновить</button></div>
+    <div className="section-toolbar"><h2>Правила UFW</h2>{busy && <span role="status">Выполняется…</span>}<button disabled={busy} onClick={refresh}>Обновить</button></div>
     {error && <p className="banner error" role="alert">{error}</p>}
     {state && <>
       <p>{!state.available ? 'UFW не установлен.' : state.active ? 'UFW активен.' : 'UFW выключен.'}
@@ -99,7 +106,7 @@ export function Firewall({ id }) {
                 revision: state.revision, changes: changes.filter((_, index) => selected[index]), confirmSSH: confirmed
               });
               setState(next);
-              setChanges([]);
+              setChanges(previous => previous.filter((_, index) => !selected[index]));
               setPreview(null);
             })}>Применить выбранное</button>
         </div>

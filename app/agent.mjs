@@ -18,7 +18,6 @@ export function setupAgent({ handle, emit, getWindow, servers, sessionFor, canSt
     if (approval?.id === id) approval.resolve(allowed === true);
   });
   const file = () => join(app.getPath('userData'), 'agent.enc');
-  const linux = process.platform === 'linux';
   async function ask(context, message, detail) {
     const window = getWindow();
     if (!window || approval || context.signal?.aborted) return false;
@@ -72,7 +71,7 @@ export function setupAgent({ handle, emit, getWindow, servers, sessionFor, canSt
       try {
         if (canStore()) {
           const json = JSON.stringify(next);
-          const encrypted = linux ? safeStorage.encryptString(json) : await safeStorage.encryptStringAsync(json);
+          const encrypted = await safeStorage.encryptStringAsync(json);
           const temporary = file() + '.' + randomUUID();
           await mkdir(app.getPath('userData'), { recursive: true, mode: 0o700 });
           try {
@@ -136,7 +135,7 @@ export function setupAgent({ handle, emit, getWindow, servers, sessionFor, canSt
     if (!canStore()) return;
     try {
       const buffer = await readFile(file());
-      const json = linux ? safeStorage.decryptString(buffer) : (await safeStorage.decryptStringAsync(buffer)).result;
+      const { result: json } = await safeStorage.decryptStringAsync(buffer);
       settings = agentSettings(JSON.parse(json));
       if (settings.enabled) mcp = await startMcp(run, app.getVersion());
     } catch (problem) {

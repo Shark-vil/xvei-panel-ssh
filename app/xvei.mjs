@@ -12,7 +12,7 @@ const optionalPorts = ['socks-local', 'https-proxy', 'masque'];
 const portKinds = [...realityKinds, 'shadowsocks', 'hysteria2', 'naive', 'turnable'];
 const managedModes = ['hysteria2', 'naive', 'turnable'];
 export const domainKinds = ['vless-tls', 'vless-ws', 'vless-xhttp-tls', 'trojan-tcp', 'trojan-ws', 'vmess-ws', 'naive', 'https-proxy', 'masque'];
-const launcher = 'for bin in /usr/local/bin/xvei /usr/bin/xvei; do [ ! -x "$bin" ] || break; done; [ -x "$bin" ] || exit 127; real=$(readlink -f -- "$bin") && [ -f "$(dirname -- "$real")/lib/common.sh" ] || exit 127; ';
+const launcher = 'for bin in /usr/local/bin/xvei /usr/bin/xvei; do [ ! -x "$bin" ] || break; done; [ -x "$bin" ] || exit 127; real=$(readlink -f -- "$bin") && [ -f "$(dirname -- "$real")/lib/common.sh" ] || { echo "Не найден lib/common.sh. Проверьте установку XVEI." >&2; exit 1; }; ';
 
 function command(session, args, mutation = false, timeout = mutation ? 1000000 : 25000, openFirewall = false) {
   const script = launcher + (mutation
@@ -24,12 +24,15 @@ function command(session, args, mutation = false, timeout = mutation ? 1000000 :
 
 export async function xveiCapabilities(session) {
   const result = await execute(session, launcher + 'exec "$bin" help', [], { sudo: true });
-  if (result.code !== 0 || !/^xvei\b/m.test(result.stdout)) return null;
+  if (result.code === 127 && !result.stderr) return null;
+  if (result.code !== 0 || !/^xvei\b/m.test(result.stdout)) {
+    throw new Error(result.stderr || 'Не удалось прочитать xvei help. Проверьте установку XVEI и права sudo.');
+  }
   const help = result.stdout;
-  const metadata = await execute(session, 'command -v python3 >/dev/null && python3 -c "$1"',
+  const metadata = await checked(session, 'command -v python3 >/dev/null || { echo "Для чтения настроек XVEI установите python3." >&2; exit 1; }; python3 -c "$1"',
     ['import json\nfrom pathlib import Path\np=Path("/usr/local/etc/xray/xvei-state.json")\ns=json.loads(p.read_text()) if p.is_file() else {}\nprint(json.dumps({"domain": bool(s.get("domain")), "domainName": s.get("domain"), "owned": (s.get("owned") or {}).get("inbounds", {}), "existing": {k: {"tag": s[k].get("tag"), "mode": s[k].get("mode", "xray")} for k in ("hysteria2", "turnable", "naive") if isinstance(s.get(k), dict) and s[k].get("tag")}, "configured": p.is_file()}))'],
     { sudo: true });
-  const state = metadata.code === 0 ? JSON.parse(metadata.stdout) : {};
+  const state = JSON.parse(metadata);
   return { ...state, inbound: /\bxvei add-inbound\b/.test(help), vpn: /\bxvei vpn enable\b/.test(help),
     setup: /\bxvei init\s/.test(help), domainInput: /\[--domain D --email E\]/.test(help),
     tcpReality: help.includes('vless-tcp-reality'), clientLink: help.includes('xvei client link '),

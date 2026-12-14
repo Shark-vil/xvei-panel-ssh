@@ -16,7 +16,7 @@ import { setupAgent } from './agent.mjs';
 const indexPath = fileURLToPath(new URL('../dist/index.html', import.meta.url));
 const indexUrl = pathToFileURL(indexPath).href;
 const sessions = new Map();
-const connecting = new Set();
+const connecting = new Map();
 let window;
 
 function emit(event, data) {
@@ -30,12 +30,21 @@ function requireSession(id) {
 }
 
 function endSession(id) {
+  trustRequests.delete(id);
+  connecting.get(id)?.abort();
+  connecting.delete(id);
   const session = sessions.get(id);
   if (!session) return;
   sessions.delete(id);
   session.terminal?.stream?.close();
   session.client.end();
   emit('session:event', { id, type: 'closed' });
+}
+
+function disconnectAll() {
+  trustRequests.clear();
+  for (const id of connecting.keys()) endSession(id);
+  for (const id of sessions.keys()) endSession(id);
 }
 
 function withService(id, serviceId, operation, fresh = false) {
@@ -89,8 +98,7 @@ handle('profiles:save', async input => {
   return saveProfile(input);
 });
 handle('profiles:delete', async id => {
-  if (connecting.has(id)) throw new Error('Дождитесь окончания подключения.');
-  endSession(id);
+  if (connecting.has(id) || sessions.has(id)) throw new Error('Сначала отключитесь от сервера.');
   trustRequests.delete(id);
   await deleteProfile(id);
 });
@@ -107,8 +115,11 @@ handle('session:connect', async (id, credentials = {}, confirmed) => {
   const trusted = confirmed && trustRequests.get(id) === pinProof(id, profile, confirmed) ? confirmed : undefined;
   trustRequests.delete(id);
   const secrets = Object.fromEntries(['secret', 'sudoSecret'].map(key =>
-    [key, typeof credentials[key] === 'string' ? credentials[key].slice(0, 4096) : '']));
-  connecting.add(id);
+    [key, typeof credentials[key] === 'string' ? credentials[key] : '']));
+  if (secrets.secret.length > 4096 || secrets.sudoSecret.length > 4096) throw new Error('Пароль длиннее 4096 символов.');
+  if (profile.auth === 'password' && !secrets.secret && !profile.secret) throw new Error('Введите пароль SSH.');
+  const controller = new AbortController();
+  connecting.set(id, controller);
   let session;
   try {
     session = await connect(profile, secrets, trusted, client => {
@@ -116,12 +127,14 @@ handle('session:connect', async (id, credentials = {}, confirmed) => {
         sessions.delete(id);
         emit('session:event', { id, type: 'closed' });
       }
-    });
+    }, controller.signal);
+    controller.signal.throwIfAborted();
     if (session.trust) {
       trustRequests.set(id, pinProof(id, profile, session.trust));
       return { trust: session.trust };
     }
     await pinFingerprint(profile, session.observed);
+    controller.signal.throwIfAborted();
     if (session.closed) throw new Error('Сервер закрыл SSH-соединение.');
     session.services = [];
     session.operations = Promise.resolve();
@@ -130,7 +143,9 @@ handle('session:connect', async (id, credentials = {}, confirmed) => {
   } catch (error) {
     session?.client?.end();
     throw error;
-  } finally { connecting.delete(id); }
+  } finally {
+    if (connecting.get(id) === controller) connecting.delete(id);
+  }
 });
 handle('session:disconnect', endSession);
 handle('socks:list', id => listSocksEndpoints(requireSession(id)));
@@ -249,6 +264,8 @@ function createWindow() {
   contents.setWindowOpenHandler(() => ({ action: 'deny' }));
   contents.on('will-navigate', event => event.preventDefault());
   contents.on('will-attach-webview', event => event.preventDefault());
+  contents.on('render-process-gone', disconnectAll);
+  contents.on('did-navigate', disconnectAll);
   contents.on('will-prevent-unload', event => {
     const choice = dialog.showMessageBoxSync(window, { type: 'question', buttons: ['Отмена', 'Закрыть'], defaultId: 0,
       cancelId: 0, message: 'Закрыть приложение и сбросить неприменённые изменения?' });
@@ -258,7 +275,7 @@ function createWindow() {
   contents.session.setPermissionCheckHandler(() => false);
   window.once('closed', () => {
     window = undefined;
-    for (const id of sessions.keys()) endSession(id);
+    disconnectAll();
   });
   void window.loadFile(indexPath);
 }

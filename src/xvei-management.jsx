@@ -39,8 +39,8 @@ export function XveiManagement({ id, capabilities, problem, services, request, h
   const [proposalId, setProposalId] = useState(null);
   const [output, setOutput] = useState('');
   const [form, setForm] = useState({});
-  const [modes, setModes] = useState([]);
-  const [tunnels, setTunnels] = useState([]);
+  const [modes, setModes] = useState(null);
+  const [tunnels, setTunnels] = useState(null);
   const [tunnelKind, setTunnelKind] = useState('');
   async function loadTunnels() {
     setTunnels(await api.xveiAction(id, 'tunnel-list'));
@@ -48,7 +48,7 @@ export function XveiManagement({ id, capabilities, problem, services, request, h
 
   useEffect(() => {
     let current = true;
-    setTunnels([]);
+    setTunnels(null);
     setTunnelKind('');
     if (capabilities?.tunnels) api.xveiAction(id, 'tunnel-list').then(result => {
       if (current) setTunnels(result);
@@ -84,10 +84,18 @@ export function XveiManagement({ id, capabilities, problem, services, request, h
     return () => { current = false; };
   }, [id, capabilities?.vpn]);
 
+  async function reload(load) {
+    setBusy(true);
+    setError('');
+    try { await load(); }
+    catch (error) { setError(error.message); }
+    finally { setBusy(false); }
+  }
+
   function open(action, fields = {}, id = null) {
     setError('');
     setOutput('');
-    setForm({ openFirewall: true, ...fields });
+    setForm({ ...fields, openFirewall: false });
     setProposalId(id);
     setDialog(action);
   }
@@ -129,6 +137,7 @@ export function XveiManagement({ id, capabilities, problem, services, request, h
   }
 
   const inbound = dialog === 'add-inbound';
+  const destructive = /remove|revoke|disable/.test(dialog);
   const kind = form.kind;
   const realityExport = ['client-link', 'inbound-links'].includes(dialog) && capabilities?.owned?.[form.tag]?.endsWith('-reality');
   const profileOutput = output && (['link', 'config', 'inbound-links', 'client-link', 'tunnel-config'].includes(dialog) ||
@@ -159,29 +168,19 @@ export function XveiManagement({ id, capabilities, problem, services, request, h
     </div>}
     {error && !dialog && <p className="banner error" role="alert">{error}</p>}
     {!capabilities && <section className="data-card"><h3>Установка служб</h3>
-      <p>{problem || 'Панель установит XVEI, после чего здесь можно выбрать протокол и заполнить настройки.'}</p>
-      <button className="primary" disabled={busy || Boolean(problem)} onClick={() => open('install')}>Установить XVEI</button>
+      {problem ? <p className="banner error" role="alert">{problem}</p> : <>
+        <p>Чтобы добавить службы, установите XVEI. Для работы с уже установленными службами откройте «Обзор».</p>
+        <button className="primary" disabled={busy} onClick={() => open('install')}>Установить XVEI</button>
+      </>}
     </section>}
     {capabilities && <>
     <section className="data-card">
-      <div className="section-toolbar"><h3>Обслуживание сервера</h3></div>
-      <div className="inline">
-        <button disabled={busy} onClick={() => open('apply')}>Применить / восстановить службы</button>
-        <button disabled={busy} onClick={() => open('update-xvei')}>Обновить XVEI</button>
-        {capabilities.monitor && <><button disabled={busy} onClick={() => open('monitor')}>Запустить мониторинг</button>
-          <button disabled={busy} onClick={() => open('monitor-init')}>Создать настройки мониторинга</button></>}
-        {capabilities.checkUpdates && <button disabled={busy} onClick={() => open('check-updates')}>Проверить обновления</button>}
-        {capabilities.proxyUpdates && services.filter(service => ['warp', 'tor'].includes(service.kind)).map(service =>
-          <React.Fragment key={service.id}><button disabled={busy} onClick={() => open('update-proxy', service)}>Обновить {service.name}</button>
-            <button disabled={busy} className="danger-text" onClick={() => open('remove-proxy', service)}>Удалить {service.name}</button></React.Fragment>)}
-      </div>
-    </section>
-    <section className="data-card">
       <div className="section-toolbar"><h3><Cable size={17} />Подключения XVEI</h3>
-        <button disabled={busy || !capabilities.inbound} onClick={() => open('add-inbound', capabilities.tcpReality ?
+        <button className="primary" disabled={busy || !capabilities.inbound} onClick={() => open('add-inbound', capabilities.tcpReality ?
           { kind: 'vless-tcp-reality', port: 443, mode: 'xray' } : { kind: 'vless-tls', mode: 'xray' })}><Plus size={16} />Добавить подключение</button>
       </div>
       {!capabilities.inbound && <p className="muted">Обновите XVEI для установки подключений из панели.</p>}
+      {capabilities.inbound && !Object.keys(capabilities.owned || {}).length && <p>Управляемых подключений пока нет.</p>}
       {Object.entries(capabilities.owned || {}).map(([tag, kind]) => {
         const service = capabilities.existing?.[kind];
         return <div className="data-row" key={tag}>
@@ -199,10 +198,11 @@ export function XveiManagement({ id, capabilities, problem, services, request, h
     </section>
     {capabilities.tunnels && <section className="data-card">
       <div className="section-toolbar"><h3><Cable size={17} />Туннели</h3>
-        <button disabled={busy} onClick={() => loadTunnels().catch(error => setError(error.message))}><RefreshCw size={15} />Обновить</button>
+        <button disabled={busy || (!tunnels && !error)} onClick={() => void reload(loadTunnels)}><RefreshCw size={15} />Обновить</button>
       </div>
-      {!tunnels.length && !error && <p className="muted" role="status">Загрузка туннелей…</p>}
-      {tunnels.map(tunnel => <div key={tunnel.kind}>
+      {!tunnels && !error && <p className="muted" role="status">Загрузка туннелей…</p>}
+      {tunnels?.length === 0 && <p>Туннели не найдены.</p>}
+      {tunnels?.map(tunnel => <div key={tunnel.kind}>
         <div className="data-row">
           <span><strong>{tunnelNames[tunnel.kind]}</strong>
             <small>{tunnel.active ? 'Запущен' : tunnel.host ? 'Остановлен' : 'Не настроен'}
@@ -240,14 +240,16 @@ export function XveiManagement({ id, capabilities, problem, services, request, h
     </section>}
     <section className="data-card">
       <div className="section-toolbar"><h3><Shield size={17} />VPN</h3>
-        {capabilities.vpn && <button disabled={busy} onClick={() => loadVpn(selected).catch(error => setError(error.message))}><RefreshCw size={15} />Обновить</button>}
+        {capabilities.vpn && <button disabled={busy || (!modes && !error)} onClick={() => void reload(() => loadVpn(selected))}><RefreshCw size={15} />Обновить</button>}
       </div>
       {!capabilities.vpn && <p className="muted">Для AmneziaWG и WireGuard over WSS нужна версия XVEI с командой vpn.</p>}
-      {modes.map(mode => <div key={mode.kind}>
+      {capabilities.vpn && !modes && !error && <p role="status">Загрузка VPN…</p>}
+      {modes?.length === 0 && <p>Список VPN пуст. Проверьте вывод xvei vpn list.</p>}
+      {modes?.map(mode => <div key={mode.kind}>
         <div className="data-row"><span><strong>{vpnNames[mode.kind]}</strong><small>{mode.enabled ? mode.detail : 'Отключён'}</small>
           {mode.enabled && capabilities.vpnRouting && <small>{vpnRoutes[mode.route]}</small>}</span>
           {mode.enabled ? <>
-            <button disabled={busy} onClick={() => { setSelected(mode.kind); setClients([]); loadVpn(mode.kind).catch(error => setError(error.message)); }}>Клиенты</button>
+            <button disabled={busy} onClick={() => { setSelected(mode.kind); setClients([]); void reload(() => loadVpn(mode.kind)); }}>Клиенты</button>
             <button disabled={busy} onClick={() => open('port', mode)}>Порт</button>
             {capabilities.vpnRouting && <button disabled={busy} onClick={() => open('route', mode)}>Маршрут</button>}
             <button disabled={busy} className="danger-text" onClick={() => open('disable', mode)}>Отключить</button>
@@ -268,6 +270,19 @@ export function XveiManagement({ id, capabilities, problem, services, request, h
         </div>}
       </div>)}
     </section>
+    <section className="data-card">
+      <div className="section-toolbar"><h3>Обслуживание сервера</h3></div>
+      <div className="inline">
+        <button disabled={busy} onClick={() => open('apply')}>Применить / восстановить службы</button>
+        <button disabled={busy} onClick={() => open('update-xvei')}>Обновить XVEI</button>
+        {capabilities.monitor && <><button disabled={busy} onClick={() => open('monitor')}>Запустить мониторинг</button>
+          <button disabled={busy} onClick={() => open('monitor-init')}>Создать настройки мониторинга</button></>}
+        {capabilities.checkUpdates && <button disabled={busy} onClick={() => open('check-updates')}>Проверить обновления</button>}
+        {capabilities.proxyUpdates && services.filter(service => ['warp', 'tor'].includes(service.kind)).map(service =>
+          <React.Fragment key={service.id}><button disabled={busy} onClick={() => open('update-proxy', service)}>Обновить {service.name}</button>
+            <button disabled={busy} className="danger-text" onClick={() => open('remove-proxy', service)}>Удалить {service.name}</button></React.Fragment>)}
+      </div>
+    </section>
     </>}
     {dialog && (!proposalId || proposal?.id === proposalId) && <Modal title={dialog === 'client-link' ? 'Ссылка · ' + form.client : titles[dialog]} wide={Boolean(output)}
       onClose={() => { if (!busy) { setDialog(null); setOutput(''); } }}>
@@ -276,7 +291,7 @@ export function XveiManagement({ id, capabilities, problem, services, request, h
         void submit(event);
       }}>
         <fieldset disabled={busy}>
-          {proposalId && <p className="muted">{serverLabel} · Предложение AI</p>}
+          <p className="muted">{serverLabel}{proposalId && ' · Предложение AI'}</p>
           {dialog === 'install' && !output && <p>Установить XVEI с GitHub и подготовить зависимости? После установки выберите службу и задайте её параметры здесь. Существующий Xray будет принят под управление без замены конфигурации.</p>}
           {dialog === 'apply' && !output && <p>Повторить применение сохранённых настроек, проверить конфигурации и запустить службы? Активные службы могут быть перезапущены.</p>}
           {dialog === 'update-xvei' && !output && <p>Загрузить текущую версию XVEI с GitHub? После обновления возможности сервера будут перечитаны.</p>}
@@ -434,7 +449,7 @@ export function XveiManagement({ id, capabilities, problem, services, request, h
             {output && dialog === 'tunnel-config' && kind !== 'trusttunnel' &&
               <a href={'data:application/json;charset=utf-8,' + encodeURIComponent(output)} download={kind + '-' + form.client + '.json'}>Скачать JSON</a>}
             {output ? !profileOutput && <button type="button" onClick={() => api.copy(output).then(() => report('Скопировано', 'success')).catch(report)}><Copy size={15} />{dialog === 'inbound-links' ? 'Копировать весь вывод' : 'Копировать'}</button> :
-              <button className="primary">{busy ? 'Выполняется…' : reads.includes(dialog) ? 'Показать' : 'Подтвердить'}</button>}
+              <button className={destructive ? 'danger' : 'primary'}>{busy ? 'Выполняется…' : reads.includes(dialog) ? 'Показать' : destructive ? titles[dialog] : 'Подтвердить'}</button>}
           </div>
         </fieldset>
       </form>

@@ -27,7 +27,7 @@ export function AgentSettings({ settings, onSave }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState(settings.error);
   const [notice, setNotice] = useState('');
-  const field = key => event => setForm(previous => ({ ...previous, [key]: event.target.value, ...(key === 'baseUrl' ? { allowData: false } : {}) }));
+  const field = key => event => setForm(previous => ({ ...previous, [key]: event.target.value, ...(key === 'baseUrl' ? { allowData: false, apiKey: '' } : {}) }));
   async function save(event) {
     event.preventDefault();
     setBusy(true);
@@ -62,7 +62,7 @@ export function AgentSettings({ settings, onSave }) {
       <label>Прокси<input type="url" maxLength={2048} value={form.proxy} onChange={field('proxy')} placeholder="socks5://127.0.0.1:1080" /></label>
       <label>Модель<input maxLength={256} required={form.enabled} value={form.model} onChange={field('model')} /></label>
       <label>API ключ<input type="password" autoComplete="new-password" maxLength={4096} value={form.apiKey} onChange={field('apiKey')}
-        disabled={form.clearKey} placeholder={settings.hasKey ? 'Ключ сохранён' : 'Если требуется сервером'} /></label>
+        disabled={form.clearKey} placeholder={settings.hasKey && settings.baseUrl === form.baseUrl && !form.clearKey ? 'Ключ сохранён' : 'Если требуется сервером'} /></label>
       {settings.hasKey && <label className="check"><input type="checkbox" checked={form.clearKey}
         onChange={event => setForm({ ...form, clearKey: event.target.checked })} />Удалить сохранённый ключ</label>}
       {!settings.persistent && <p>Настройки доступны до выхода из приложения.</p>}

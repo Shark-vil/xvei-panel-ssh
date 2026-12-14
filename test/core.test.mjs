@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import { createHash } from 'node:crypto';
 import { once } from 'node:events';
+import { createConnection, createServer } from 'node:net';
 import { mkdtemp, writeFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -9,6 +11,51 @@ import { inspectConfig } from '../app/config.mjs';
 import { connect, checked } from '../app/ssh.mjs';
 import { checkLatest, newerVersion, updatePage } from '../app/updates.mjs';
 import { inboundArgs, tunnelArgs, vpnArgs } from '../app/xvei.mjs';
+
+test('cancelling a pending SSH handshake closes the socket without waiting for readyTimeout', { timeout: 4000 }, async t => {
+  const server = createServer();
+  t.after(() => server.close());
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  const controller = new AbortController();
+  const pending = connect({ host: '127.0.0.1', port: server.address().port, username: 'test' },
+    {}, undefined, assert.fail, controller.signal);
+  const [socket] = await once(server, 'connection');
+  t.after(() => socket.destroy());
+  socket.resume();
+  socket.on('error', error => assert.equal(error.code, 'ECONNRESET'));
+  const closed = new Promise(resolve => socket.once('close', resolve));
+  controller.abort();
+  await assert.rejects(pending);
+  await closed;
+});
+
+test('SSH disconnect ends the session even when TCP stays half open', { timeout: 5000 }, async t => {
+  let peer;
+  const key = ssh2.utils.generateKeyPairSync('ed25519');
+  const trust = 'SHA256:' + createHash('sha256').update(ssh2.utils.parseKey(key.public).getPublicSSH()).digest('base64').replace(/=+$/, '');
+  const server = new ssh2.Server({ hostKeys: [key.private] }, client => {
+    peer = client;
+    client.on('authentication', context => context.accept());
+  });
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  t.after(() => server.close());
+  const relay = createServer({ allowHalfOpen: true }, socket => {
+    const upstream = createConnection(server.address().port, '127.0.0.1');
+    socket.pipe(upstream).pipe(socket, { end: false });
+    t.after(() => { socket.destroy(); upstream.destroy(); });
+  });
+  relay.listen(0, '127.0.0.1');
+  await once(relay, 'listening');
+  t.after(() => relay.close());
+  const profile = { host: '127.0.0.1', port: relay.address().port, username: 'test' };
+  const { promise, resolve } = Promise.withResolvers();
+  const session = await connect(profile, {}, trust, resolve);
+  peer.end();
+  await promise;
+  assert.equal(session.closed, true);
+});
 
 test('REALITY requires a site and a valid port, independent of the public listener', () => {
   for (const kind of ['vless-tcp-reality', 'vless-xhttp-reality']) {
@@ -114,6 +161,7 @@ test('SSH verifies fingerprints before authentication and can use encrypted Open
     assert.equal(authAttempts, 0);
     await assert.rejects(() => connect({ ...profile, fingerprint: 'SHA256:different' }, {}, pending.trust, () => {}), /изменился/);
     assert.equal(authAttempts, 0);
+    await assert.rejects(connect(profile, { secret: 'wrong' }, pending.trust, assert.fail), /отклонил вход/);
     const authenticated = await connect({ ...profile, fingerprint: pending.trust }, {}, undefined, () => {});
     assert.equal(await checked(authenticated, 'true', [], {}), 'SSH test command\n');
     authenticated.client.end();
