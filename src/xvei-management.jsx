@@ -191,7 +191,10 @@ export function XveiManagement({ id, capabilities, problem, services, request, h
         const description = client ? [client.protocol.toUpperCase(), client.network, client.reality && 'REALITY'].filter(Boolean).join(' · ') : inbounds[kind] || kind;
         const service = capabilities.existing?.[kind];
         return <div className="data-row" key={tag}>
-          <span><strong>{tag}</strong><small>{description}{!managed && ' · Из config.json, только чтение'}{service?.tag === tag ? ' · ' + service.mode : ''}</small></span>
+          <span><strong>{tag}</strong><small>{description}{!managed && ' · Из config.json, только чтение'}{service?.tag === tag ? ' · ' + service.mode : ''}</small>
+            {capabilities.edited?.includes(kind) && <small>{capabilities.installedEndpoints ?
+              'Конфигурация отличается от настроек XVEI. Проверьте сертификат и порт.' :
+              'Перед получением ссылок и применением настроек обновите XVEI на сервере.'}</small>}</span>
           {service?.tag === tag && <button disabled={busy} onClick={() => open('inbound-mode', service)}>Изменить режим</button>}
           <button disabled={busy} onClick={() => open('inbound-links', { tag })}>{kind === 'vaydns' ? 'Ссылка и параметры' :
             kind === 'masque' ? 'Конфигурация клиента' : 'Все ссылки'}</button>

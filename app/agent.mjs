@@ -25,11 +25,27 @@ export function setupAgent({ audit, handle, emit, getWindow, servers, sessionFor
     if (approval?.id === id) approval.resolve(allowed === true);
   });
   const file = () => join(app.getPath('userData'), 'agent.enc');
-  async function ask(context, message, detail) {
+  handle('agent:explain', async id => {
+    const pending = approval;
+    if (!pending?.command || pending.id !== id) throw new Error('Запрос уже закрыт.');
+    const snapshot = settings;
+    if (!snapshot.model) throw new Error('Выберите модель в настройках AI агента.');
+    const signal = AbortSignal.any([pending.signal, AbortSignal.timeout(60000)]);
+    const network = electronSession.fromPartition('xvei-explain', { cache: false });
+    await configureProxy(network, snapshot.proxy);
+    return runAgent({ settings: snapshot, fetch: network.fetch.bind(network), signal,
+      request: { message: pending.command, history: [] },
+      context: { explain: true, check() {
+        if (signal.aborted) throw new Error('Запрос отменён или истекло время ожидания.');
+      } }
+    });
+  });
+  async function ask(context, message, detail, command) {
     const window = getWindow();
     if (!window || approval || context.signal?.aborted) return false;
     const pending = new AbortController();
     pending.id = randomUUID();
+    pending.command = command;
     approval = pending;
     context.progress?.({ phase: 'approval' });
     try {
@@ -39,19 +55,19 @@ export function setupAgent({ audit, handle, emit, getWindow, servers, sessionFor
         pending.resolve = value => { signal.removeEventListener('abort', abort); resolve(value); };
         signal.addEventListener('abort', abort, { once: true });
         if (signal.aborted) return pending.resolve(false);
-        emit('agent:approval', { id: pending.id, message, detail });
+        emit('agent:approval', { id: pending.id, message, detail, canExplain: !!command });
       });
       const allowed = response === true && !pending.signal.aborted && !context.signal?.aborted;
       if (!allowed && context.serverId !== undefined) context.declined = true;
       return allowed;
-    } finally { emit('agent:approval', null); approval = undefined; context.progress?.({ phase: 'resume' }); }
+    } finally { pending.abort(); emit('agent:approval', null); approval = undefined; context.progress?.({ phase: 'resume' }); }
   }
   const run = createToolRunner({
     audit,
     servers, sessionFor,
     getMode: () => settings.permissionMode,
-    approve: (context, name, detail) => ask(context, 'Разрешить вызов ' + name + '?',
-      [context.serverId === undefined ? 'Внешний MCP-клиент' : 'Встроенный чат', detail].filter(Boolean).join('\n')),
+    approve: (context, name, detail, command) => ask(context, 'Разрешить вызов ' + name + '?',
+      [context.serverId === undefined ? 'Внешний MCP-клиент' : 'Встроенный чат', detail].filter(Boolean).join('\n'), command),
     propose(serverId, proposal) {
       if (!getWindow()) throw new Error('Откройте окно панели.');
       const id = randomUUID();

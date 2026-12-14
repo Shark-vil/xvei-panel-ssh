@@ -47,6 +47,16 @@ try:
         cfg = None
 except (ValueError, OSError):
     cfg = None
+edited = []
+if cfg is not None:
+    for kind, file in (("naive", "/etc/xvei-naive/Caddyfile"), ("hysteria2", "/etc/hysteria/config.yaml")):
+        if s.get(kind) and Path(file).is_file():
+            try:
+                renderer = __import__("naiveconf" if kind == "naive" else "hy2conf")
+                if renderer.build(s, cfg) != Path(file).read_text():
+                    edited.append(kind)
+            except (ImportError, OSError, ValueError, KeyError, TypeError, SystemExit):
+                edited.append(kind)
 rows = []
 for ib in (cfg or {}).get("inbounds") or []:
     if isinstance(ib, dict) and isinstance(ib.get("tag"), str):
@@ -56,7 +66,7 @@ print(json.dumps({"domain": bool(s.get("domain")), "domainName": s.get("domain")
     "owned": (s.get("owned") or {}).get("inbounds", {}), "rows": rows, "configError": cfg is None,
     "existing": {k: {"tag": s[k].get("tag"), "mode": s[k].get("mode", "xray")}
                  for k in ("hysteria2", "turnable", "naive") if isinstance(s.get(k), dict) and s[k].get("tag")},
-    "configured": p.is_file()}))`], { sudo: true });
+    "edited": edited, "configured": p.is_file()}))`], { sudo: true });
   const { rows = [], ...state } = JSON.parse(metadata);
   // A renamed inbound must not inherit ownership from the old tag.
   const clientKind = kind => kind !== 'vless-xdns' && /^(vless|vmess|trojan)-/.test(kind);
@@ -74,6 +84,7 @@ print(json.dumps({"domain": bool(s.get("domain")), "domainName": s.get("domain")
     !clientKind(kind) || clients.has(name) && kind.startsWith(clients.get(name).protocol + '-')));
   return { ...state, inbound: /\bxvei add-inbound\b/.test(help), vpn: /\bxvei vpn enable\b/.test(help),
     setup: /\bxvei init\s/.test(help), domainInput: /\[--domain D --email E\]/.test(help),
+    installedEndpoints: help.includes('using installed service endpoints'),
     tcpReality: help.includes('vless-tcp-reality'), clientLink: help.includes('xvei client link '),
     xdns: help.includes('vless-xdns'), clients: /\bxvei client list/.test(help), monitor: /\bxvei monitor\s/.test(help),
     vaydns: /\bxvei vaydns \[status \| profile\]/.test(help),
@@ -292,6 +303,9 @@ export async function runXvei(session, action, form = {}) {
     if (!capabilities.inbound || !(managed || action === 'inbound-links' && clientInbound)) throw new Error('Подключение не принадлежит XVEI.');
     if (action === 'inbound-links') {
       const kind = capabilities.owned[form.tag];
+      if (capabilities.edited?.includes(kind) && !capabilities.installedEndpoints) {
+        throw new Error('Конфигурация изменена вручную. Обновите XVEI на сервере для получения актуальной ссылки.');
+      }
       if (kind === 'vaydns') return command(session, ['vaydns', 'profile']);
       return command(session, [kind === 'masque' ? 'client-config' : 'links', tag(form.tag)]);
     }

@@ -121,7 +121,7 @@ export function createToolRunner({ audit = (_id, _details, run) => run(), server
     const result = await (async () => {
       if (name === 'run_ssh_command') {
         if (context.serverId !== undefined && !context.allowData) throw new Error('Разрешите передачу данных сервера для вывода SSH-команды.');
-        if (!await approve?.(context, name, target.label + ' · root/sudo\nВывод будет передан агенту.\n\n' + args.command)) {
+        if (!await approve?.(context, name, target.label + ' · root/sudo\nВывод будет передан агенту.\n\n' + args.command, args.command)) {
           throw new Error('Вызов инструмента отклонён оператором.');
         }
         check();

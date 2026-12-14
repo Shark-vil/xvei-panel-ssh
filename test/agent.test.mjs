@@ -8,6 +8,20 @@ import { createToolRunner, editConfig } from '../app/agent-tools.mjs';
 import { execute } from '../app/ssh.mjs';
 import { quote } from '../app/ssh.mjs';
 
+test('SSH explanations send only the command and cannot invoke tools', async () => {
+  const command = 'systemctl status nginx';
+  const explain = message => runAgent({ settings: agentSettings({}), request: { message: command, history: [] },
+    context: { explain: true, check() {} }, run: () => assert.fail('unexpected execution'),
+    fetch: async (_url, options) => {
+      const body = JSON.parse(options.body);
+      assert.equal(body.tools, undefined);
+      assert.deepEqual(body.messages.slice(1), [{ role: 'user', content: command }]);
+      return Response.json({ choices: [{ message }] });
+    } });
+  assert.equal(await explain({ content: 'Проверяет состояние nginx.' }), 'Проверяет состояние nginx.');
+  await assert.rejects(explain({ tool_calls: [{}] }), /вместо объяснения/);
+});
+
 test('agent settings keep credentials scoped to an API endpoint', () => {
   const settings = agentSettings({ enabled: true, baseUrl: 'http://127.0.0.1:8000/v1/chat/completions/',
     model: 'test', apiKey: 'key', proxy: 'socks5://127.0.0.1:1080/' });

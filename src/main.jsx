@@ -14,6 +14,26 @@ const Workspace = lazy(() => import('./workspace.jsx').then(module => ({ default
 const connectionLabels = { ready: 'Подключено', connecting: 'Подключение', trust: 'Проверка ключа',
   credentials: 'Нужен пароль', closed: 'Связь потеряна', error: 'Ошибка входа' };
 
+function CommandExplanation({ id }) {
+  const [busy, setBusy] = useState(false);
+  const [answer, setAnswer] = useState('');
+  const [error, setError] = useState('');
+  async function explain() {
+    setBusy(true);
+    setError('');
+    try { setAnswer(await api.explainCommand(id)); }
+    catch (failure) { setError(failure.message); }
+    finally { setBusy(false); }
+  }
+  return <section>
+    <button disabled={busy || !!answer} onClick={explain}><CircleHelp size={16} />
+      {busy ? 'Запрашиваем объяснение…' : 'Объяснить команду'}</button>
+    <p>Текст команды может содержать секреты. По нажатию он отправится настроенной модели без запуска команды.</p>
+    {error && <p role="alert" className="banner error">{error}</p>}
+    {answer && <pre role="status" className="output">{answer}</pre>}
+  </section>;
+}
+
 function App() {
   const [vault, setVault] = useState({ profiles: [], available: false, loading: true });
   const [connections, setConnections] = useState({});
@@ -392,6 +412,7 @@ function App() {
       close={() => setAgentOpen(false)} openServer={id => { setActive(id); }} />}
     {approval && <Modal title="Разрешение для AI агента" onClose={() => { if (!approvalBusy) { setApprovalBusy(true); api.approveAgent(approval.id, false).catch(report); } }}>
       <h3>{approval.message}</h3><pre className="output">{approval.detail}</pre>
+      {approval.canExplain && <CommandExplanation key={approval.id} id={approval.id} />}
       <div className="dialog-actions">{[[false, 'Отклонить'], [true, 'Разрешить один раз']].map(([allowed, label]) =>
         <button key={label} disabled={approvalBusy} onClick={() => { setApprovalBusy(true); api.approveAgent(approval.id, allowed).catch(report); }}>{label}</button>)}</div>
     </Modal>}

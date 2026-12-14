@@ -19,7 +19,7 @@ contextBridge.exposeInMainWorld('panel', {
   version: invoke('app:version'), update: invoke('app:update'), release: invoke('app:release'),
   agentSettings: invoke('agent:settings'), saveAgent: invoke('agent:save'), agentMcpToken: invoke('agent:mcp-token'),
   agentModels: invoke('agent:models'), agentChat: invoke('agent:chat'), cancelAgent: invoke('agent:cancel'), onAgentProposal: listen('agent:proposal'),
-  onAgentProgress: listen('agent:progress'),
+  onAgentProgress: listen('agent:progress'), explainCommand: invoke('agent:explain'),
   onAgentApproval: listen('agent:approval'), approveAgent: invoke('agent:approve'),
   xveiCapabilities: invoke('xvei:capabilities'), xveiAction: invoke('xvei:action'),
   firewall: invoke('firewall:request'),

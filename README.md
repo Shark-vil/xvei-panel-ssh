@@ -69,6 +69,10 @@ Use **Update XVEI** in that tab to update an older script, or **Apply / restore 
 
 ## Optional AI agent
 
+In the SSH approval dialog, **Объяснить команду** sends the command text, including any embedded secrets, to the configured model in a separate request without tools or chat history. Approval remains pending.
+
+В окне подтверждения SSH кнопка **Объяснить команду** отправляет текст команды, включая возможные секреты, настроенной модели отдельным запросом без инструментов и истории чата. Команда по-прежнему требует подтверждения.
+
 Chat and MCP clients can use `firewall_status` and `propose_firewall_edit` to propose UFW rules and suggestion exclusions. Review and apply the diff in UFW. Only simple XVEI rules can be removed. Proposals are blocked for all detected SSH ports or if the active SSH port is unknown.
 
 В чате и MCP инструменты `firewall_status` и `propose_firewall_edit` позволяют предложить правила UFW и исключения для подсказок. Проверьте и примените изменения во вкладке UFW. Удалять можно только простые правила XVEI. Предложения блокируются для всех обнаруженных портов SSH и при неизвестном порте текущего подключения.
