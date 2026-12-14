@@ -4,6 +4,7 @@ import { realityTarget } from './reality.mjs';
 import { dnsKinds, inboundAvailable } from './xvei-kinds.mjs';
 
 const modes = ['amneziawg', 'wireguard', 'wireguard-wss'];
+const tunnelKinds = ['anytls', 'trusttunnel', 'shadowtls', 'tuic'];
 const realityKinds = ['vless-tcp-reality', 'vless-xhttp-reality'];
 export const inboundKinds = ['vless-tls', 'vless-ws', ...realityKinds, 'vless-xhttp-tls', 'trojan-tcp', 'trojan-ws',
   'vmess-ws', 'shadowsocks', 'hysteria2', 'naive', 'turnable', ...dnsKinds, 'socks-local', 'https-proxy', 'masque'];
@@ -26,7 +27,7 @@ export async function xveiCapabilities(session) {
   if (result.code !== 0 || !/^xvei\b/m.test(result.stdout)) return null;
   const help = result.stdout;
   const metadata = await execute(session, 'command -v python3 >/dev/null && python3 -c "$1"',
-    ['import json\nfrom pathlib import Path\np=Path("/usr/local/etc/xray/xvei-state.json")\ns=json.loads(p.read_text()) if p.is_file() else {}\nprint(json.dumps({"domain": bool(s.get("domain")), "owned": (s.get("owned") or {}).get("inbounds", {}), "existing": {k: {"tag": s[k].get("tag"), "mode": s[k].get("mode", "xray")} for k in ("hysteria2", "turnable", "naive") if isinstance(s.get(k), dict) and s[k].get("tag")}, "configured": p.is_file()}))'],
+    ['import json\nfrom pathlib import Path\np=Path("/usr/local/etc/xray/xvei-state.json")\ns=json.loads(p.read_text()) if p.is_file() else {}\nprint(json.dumps({"domain": bool(s.get("domain")), "domainName": s.get("domain"), "owned": (s.get("owned") or {}).get("inbounds", {}), "existing": {k: {"tag": s[k].get("tag"), "mode": s[k].get("mode", "xray")} for k in ("hysteria2", "turnable", "naive") if isinstance(s.get(k), dict) and s[k].get("tag")}, "configured": p.is_file()}))'],
     { sudo: true });
   const state = metadata.code === 0 ? JSON.parse(metadata.stdout) : {};
   return { ...state, inbound: /\bxvei add-inbound\b/.test(help), vpn: /\bxvei vpn enable\b/.test(help),
@@ -38,7 +39,7 @@ export async function xveiCapabilities(session) {
     masque: /\bhttps-proxy masque vaydns\b/.test(help),
     wireguard: help.includes('<amneziawg|wireguard|wireguard-wss>'),
     checkUpdates: /\bxvei check-updates\s/.test(help), proxyUpdates: /\bxvei update-proxy\s/.test(help),
-    vpnRouting: /\bxvei vpn route\s/.test(help) };
+    vpnRouting: /\bxvei vpn route\s/.test(help), tunnels: /^  xvei tunnel list$/m.test(help) };
 }
 
 function value(input, max = 253) {
@@ -119,6 +120,30 @@ export function vpnArgs(action, form) {
   return args;
 }
 
+export function tunnelArgs(action, form) {
+  if (action === 'list') return ['tunnel', 'list'];
+  const { kind } = form;
+  if (!tunnelKinds.includes(kind)) throw new Error('Тип туннеля не поддерживается.');
+  const args = ['tunnel', action, kind];
+  if (action === 'enable') {
+    for (const [field, flag] of [['host', '--host'], ['handshake', '--handshake']]) {
+      if (!form[field] || (field === 'handshake' && kind !== 'shadowtls')) continue;
+      const host = value(form[field]);
+      if (!/^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.?$/i.test(host))
+        throw new Error('Введите DNS-имя, например vpn.example.com.');
+      args.push(flag, host);
+    }
+    if (form.port) args.push('--port', port(form.port));
+  } else if (['add-client', 'revoke-client', 'config'].includes(action)) {
+    if (!/^[a-z0-9][a-z0-9_-]{0,31}$/i.test(form.client || ''))
+      throw new Error('Укажите имя клиента из 1–32 букв латиницы, цифр, дефисов или подчёркиваний.');
+    args.push(form.client);
+  } else if (action !== 'disable') {
+    throw new Error('Действие туннеля не поддерживается.');
+  }
+  return args;
+}
+
 export async function runXvei(session, action, form = {}) {
   const capabilities = await xveiCapabilities(session);
   if (action === 'install') {
@@ -146,6 +171,15 @@ export async function runXvei(session, action, form = {}) {
     }
     const output = await command(session, args, operation === 'add' || operation === 'remove');
     return operation === 'list' ? JSON.parse(output) : output;
+  }
+  if (action.startsWith('tunnel-')) {
+    if (!capabilities.tunnels) throw new Error('Обновите XVEI для управления туннелями.');
+    const operation = action.slice('tunnel-'.length);
+    const mutation = !['list', 'config'].includes(operation);
+    const output = await command(session, tunnelArgs(operation, form), mutation, undefined, form.openFirewall === true);
+    if (operation === 'list') return JSON.parse(output);
+    if (!mutation) return output;
+    return;
   }
   if (action === 'remove-proxy') {
     if (!['warp', 'tor'].includes(form.kind)) throw new Error('Неизвестная служба.');

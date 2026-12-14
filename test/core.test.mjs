@@ -8,7 +8,7 @@ import ssh2 from 'ssh2';
 import { inspectConfig } from '../app/config.mjs';
 import { connect, checked } from '../app/ssh.mjs';
 import { checkLatest, newerVersion, updatePage } from '../app/updates.mjs';
-import { inboundArgs, vpnArgs } from '../app/xvei.mjs';
+import { inboundArgs, tunnelArgs, vpnArgs } from '../app/xvei.mjs';
 
 test('REALITY requires a site and a valid port, independent of the public listener', () => {
   for (const kind of ['vless-tcp-reality', 'vless-xhttp-reality']) {
@@ -48,6 +48,19 @@ test('XVEI VPN and tunnel arguments contain all parameters for noninteractive se
   assert.throws(() => inboundArgs({ kind: 'vless-xdns', domain: 't.example.org', nameserver: 'ns.example.org' }));
   assert.doesNotThrow(() => inspectConfig('ini', '[Interface]\nPrivateKey = test\n[Peer]\nAllowedIPs=10.0.0.2/32'));
   assert.throws(() => inspectConfig('ini', '[Peer]\nAllowedIPs=10.0.0.2/32'));
+});
+
+test('standalone tunnel setup forwards only valid, supported inputs', () => {
+  assert.deepEqual(tunnelArgs('list', {}), ['tunnel', 'list']);
+  for (const kind of ['anytls', 'trusttunnel', 'shadowtls', 'tuic']) {
+    assert.deepEqual(tunnelArgs('enable', { kind }), ['tunnel', 'enable', kind]);
+    assert.deepEqual(tunnelArgs('config', { kind, client: 'phone-1' }), ['tunnel', 'config', kind, 'phone-1']);
+  }
+  assert.deepEqual(tunnelArgs('enable', { kind: 'shadowtls', host: 'vpn.example.com', port: 38443, handshake: 'web.example.com' }),
+    ['tunnel', 'enable', 'shadowtls', '--host', 'vpn.example.com', '--handshake', 'web.example.com', '--port', '38443']);
+  assert.throws(() => tunnelArgs('enable', { kind: 'tuic', port: 65536 }), /65535/);
+  assert.throws(() => tunnelArgs('enable', { kind: 'anytls', host: 'vpn.example.com:443' }), /DNS/);
+  assert.throws(() => tunnelArgs('revoke-client', { kind: 'trusttunnel', client: '../name' }), /имя клиента/);
 });
 
 test('configuration format validation preserves accepted JSON5 and rejects unsafe YAML aliases', () => {
