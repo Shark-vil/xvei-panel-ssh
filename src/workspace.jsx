@@ -109,7 +109,8 @@ export function Workspace({ profile, dark, report, visible, connected, markDirty
   }
 
   function review(item) {
-    if (item.kind === 'xvei') { setXveiRequest(null); setScreen('xvei'); }
+    if (item.kind === 'ufw') { setWithFirewall(true); setScreen('ufw'); }
+    else if (item.kind === 'xvei') { setXveiRequest(null); setScreen('xvei'); }
     else {
       const service = services.find(service => service.id === item.serviceId);
       if (!service) { report('Служба не найдена. Обновите список служб.'); return; }
@@ -141,7 +142,7 @@ export function Workspace({ profile, dark, report, visible, connected, markDirty
     {connected && proposals.length > 0 && <section className="data-card agent-proposals" aria-label="Предложения AI">
       <h3>Предложения AI</h3>
       {proposals.map(item => <div className="data-row" key={item.id}>
-        <span>{item.kind === 'config' ? item.file : item.kind === 'xvei' ? 'XVEI · ' + item.action :
+        <span>{item.kind === 'ufw' ? 'UFW · ' + item.changes.length : item.kind === 'config' ? item.file : item.kind === 'xvei' ? 'XVEI · ' + item.action :
           serviceActions[item.action] + ' · ' + (services.find(service => service.id === item.serviceId)?.label || item.serviceId)}</span>
         <button disabled={loading || xveiBusy} onClick={() => review(item)}>Открыть</button>
         <button onClick={() => dismissProposal(item.id)}>Отклонить</button>
@@ -192,7 +193,8 @@ export function Workspace({ profile, dark, report, visible, connected, markDirty
       services={services.filter(service => !service.stale)} request={xveiRequest} serverLabel={profile.label} proposal={proposal?.kind === 'xvei' ? proposal : null} dismissProposal={dismissProposal}
       hasDraft={() => Boolean(drafts.current.size)} onBusy={setXveiBusy}
       onMutation={refresh} report={report} />}
-    {withFirewall && <div hidden={screen !== 'ufw'}><Firewall id={profile.id} connected={connected} markDirty={recordDraft} /></div>}
+    {withFirewall && <div hidden={screen !== 'ufw'}><Firewall id={profile.id} connected={connected} markDirty={recordDraft}
+      proposal={proposal?.kind === 'ufw' ? proposal : null} dismissProposal={dismissProposal} /></div>}
     {withSocksTests && connected && <div hidden={screen !== 'socks'}><SocksTests id={profile.id} revision={revision} /></div>}
     {withTerminal && connected && <div hidden={screen !== 'ssh'}><Suspense fallback={<p className="muted">Загрузка терминала…</p>}>
       <Terminal id={profile.id} visible={visible && screen === 'ssh'} report={report} />

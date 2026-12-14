@@ -169,7 +169,9 @@ handle('app:update', () => {
 });
 handle('app:release', version => shell.openExternal(updatePage(version)));
 handle('xvei:capabilities', id => xveiCapabilities(requireSession(id)));
-handle('firewall:request', (id, action, request) => firewall(requireSession(id), action, request));
+handle('firewall:request', (id, action, request) =>
+  reviewed(id, request?.proposalId, { action: 'ufw:' + action }, () =>
+    firewall(requireSession(id), action, request?.proposalId ? { ...request, agent: true } : request)));
 handle('xvei:action', (id, action, form, proposalId) => {
   const session = requireSession(id);
   const next = session.operations.catch(() => {}).then(() => {

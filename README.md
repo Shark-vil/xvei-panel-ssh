@@ -69,6 +69,10 @@ Use **Update XVEI** in that tab to update an older script, or **Apply / restore 
 
 ## Optional AI agent
 
+Chat and MCP clients can use `firewall_status` and `propose_firewall_edit` to propose UFW rules and suggestion exclusions. Review and apply the diff in UFW. Only simple XVEI rules can be removed. Proposals are blocked for all detected SSH ports or if the active SSH port is unknown.
+
+В чате и MCP инструменты `firewall_status` и `propose_firewall_edit` позволяют предложить правила UFW и исключения для подсказок. Проверьте и примените изменения во вкладке UFW. Удалять можно только простые правила XVEI. Предложения блокируются для всех обнаруженных портов SSH и при неизвестном порте текущего подключения.
+
 Open **Settings → AI agent**, enable the agent, and save the API base URL, a model with function calling, and an API key if the provider requires one. The endpoint must support OpenAI-compatible Chat Completions. For example, enter `https://api.openai.com/v1` or the base URL of a local provider on `localhost`. The optional HTTP, HTTPS or SOCKS5 proxy applies only to AI API requests and accepts addresses without proxy credentials. Settings and API keys use the OS encrypted store when available.
 
 Load models to search the provider catalog, or enter a model ID manually. For OpenRouter use `https://openrouter.ai/api/v1`. The optional [ZDR filter](https://openrouter.ai/docs/guides/features/zdr) requires an endpoint explicitly marked without safety retention. It also applies to manually entered IDs. Check account logging and plugin settings separately. Chat shows reasoning controls when the catalog reports adjustable options.

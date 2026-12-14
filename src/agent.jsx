@@ -7,6 +7,7 @@ import { Send, Minus, Plus, ChevronRight, Trash2 } from 'lucide-react';
 const api = window.panel;
 const toolLabels = { list_servers: 'Список серверов', list_services: 'Поиск служб', read_config: 'Чтение конфигурации',
   read_logs: 'Чтение журнала', xvei_status: 'Проверка XVEI', firewall_status: 'Проверка UFW',
+  propose_firewall_edit: 'Подготовка правил UFW',
   propose_config_edit: 'Подготовка правки', propose_service_action: 'Подготовка действия службы',
   propose_xvei_action: 'Заполнение формы XVEI', run_ssh_command: 'Выполнение SSH-команды' };
 function progressLabel({ phase, step, tool }) {

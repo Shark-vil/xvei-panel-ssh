@@ -68,6 +68,9 @@ test('permission mode blocks change tools and can require one-time consent for r
   });
   const propose = { serverId: 'one', serviceId: 'unit:xray.service', action: 'restart' };
   await assert.rejects(run('propose_service_action', propose), /Только просмотр/);
+  const ufw = { serverId: 'one', revision: 'a'.repeat(64), changes: [{ op: 'add', action: 'allow', target: '443/tcp' }] };
+  await assert.rejects(run('propose_firewall_edit', ufw), /Только просмотр/);
+  await assert.rejects(run('propose_firewall_edit', { ...ufw, confirmSSH: true }), /аргументы/);
   assert.deepEqual(await run('list_servers', {}), servers);
   mode = 'ask';
   await assert.rejects(run('list_servers', {}), /отклонён/);

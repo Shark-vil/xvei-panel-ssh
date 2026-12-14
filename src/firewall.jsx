@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from 'react';
 
-export function Firewall({ id, connected, markDirty }) {
+export function Firewall({ id, connected, markDirty, proposal, dismissProposal }) {
   const [state, setState] = useState(null);
   const [port, setPort] = useState('');
   const [protocol, setProtocol] = useState('tcp');
@@ -47,6 +47,17 @@ export function Firewall({ id, connected, markDirty }) {
       <p>{!state.available ? 'UFW не установлен.' : state.active ? 'UFW активен.' : 'UFW выключен.'}
         {' '}Порты SSH: {state.ssh.join(', ') || 'не определены'}.
         {state.peer && <> Текущий клиент: <code>{state.peer}</code>.</>}</p>
+      {proposal && <>
+        <h3>Предложение AI · До → после</h3>
+        {proposal.preview.map(({ before, after }, index) => <div key={index}><code>{before}</code> → <code>{after}</code></div>)}
+        {changes.length > 0 && <p>Сначала примените или уберите локальные изменения UFW.</p>}
+        <button disabled={busy || changes.length > 0} onClick={() => void run(async () => {
+          setState(await window.panel.firewall(id, 'apply', {
+            revision: proposal.revision, changes: proposal.changes, proposalId: proposal.id
+          }));
+          dismissProposal(proposal.id);
+        })}>Применить предложение AI</button>
+      </>}
       <h3>Правила на сервере</h3>
       {state.rules.map(item => <div className="data-row" key={item.text}>
         <span><code>{item.text}</code><small>{item.managed ? 'XVEI' : 'Ручное'}</small></span>

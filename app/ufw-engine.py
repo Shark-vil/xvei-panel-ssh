@@ -107,7 +107,9 @@ def matches_source(source, peer):
     return source == 'any' or ipaddress.ip_address(peer) in ipaddress.ip_network(source, strict=False)
 
 
-def plan(state, changes):
+def plan(state, changes, agent=False):
+    if agent and state['current'] not in state['ssh']:
+        raise ValueError('Cannot identify the active SSH port. Reconnect and retry.')
     if not isinstance(changes, list) or len(changes) > 500:
         raise ValueError('Invalid change list')
     excluded = set(state['excluded'])
@@ -118,6 +120,8 @@ def plan(state, changes):
         op = change['op']
         if op in ('exclude', 'include'):
             target = endpoint(change['target'])
+            if agent and int(target.split('/')[0]) in state['ssh']:
+                raise ValueError('Agent cannot change SSH ports')
             (excluded.add if op == 'exclude' else excluded.discard)(target)
             operations.append(dict(before='Предлагать открытие ' + target if op == 'exclude' else 'Не предлагать ' + target,
                                    after='Не предлагать ' + target if op == 'exclude' else 'Предлагать открытие ' + target,
@@ -147,6 +151,8 @@ def plan(state, changes):
         else:
             raise ValueError('Invalid change')
         port, proto = target.split('/')
+        if agent and int(port) in state['ssh']:
+            raise ValueError('Agent cannot change SSH ports')
         if proto == 'tcp' and not state['ssh'] and not (op == 'add' and args[0] == 'allow'):
             raise ValueError('Cannot identify the SSH port')
         ssh = proto == 'tcp' and int(port) in state['ssh']
@@ -292,7 +298,7 @@ def main():
         elif mode in ('preview', 'apply'):
             if request['revision'] != state['revision']:
                 raise ValueError('Firewall state changed. Refresh and review the plan again.')
-            ops, excluded = plan(state, request['changes'])
+            ops, excluded = plan(state, request['changes'], agent=request.get('agent'))
             if mode == 'preview':
                 print(json.dumps([{k: v for k, v in op.items() if k != 'command'} for op in ops]))
                 return

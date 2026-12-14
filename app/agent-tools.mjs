@@ -49,7 +49,14 @@ const definitions = [
   ['propose_xvei_action', 'Заполнить штатную форму XVEI. Для add-inbound укажи kind и поля протокола. Для inbound-mode/remove-inbound укажи tag. Для VPN укажи kind. enable требует host и port, port требует port, route требует route и для xray также socksPort, операции с клиентом требуют client. Порты передаются строками.', object({
     ...server, action: oneOf(...Object.keys(xveiFields)), form: object(xveiProperties, [])
   }), true],
-  ['firewall_status', 'Состояние и правила UFW. Изменения вносятся во вкладке UFW.', object(server)]
+  ['firewall_status', 'Состояние UFW, правила, защищённые порты ssh и revision.', object(server)],
+  ['propose_firewall_edit', 'Предложить изменения UFW по revision из firewall_status. add: target (443/tcp), action, source (IP, CIDR или any). remove: точный text правила managed. include/exclude: target для подсказок. Порты SSH запрещены.', object({
+    ...server, revision: { ...str(64), pattern: '^[a-f0-9]{64}$' },
+    changes: { type: 'array', minItems: 1, maxItems: 500, items: object({
+      op: oneOf('add', 'remove', 'include', 'exclude'), target: { ...str(9), pattern: '^[0-9]{1,5}/(tcp|udp)$' },
+      action: oneOf('allow', 'deny'), source: str(), text: str(1024)
+    }, ['op']) }
+  }), true]
 ];
 export const agentTools = definitions.map(([name, description, inputSchema, proposal]) => ({
   name, description, inputSchema, annotations: { readOnlyHint: !proposal, openWorldHint: name === 'run_ssh_command' }
@@ -132,8 +139,17 @@ export function createToolRunner({ audit = (_id, _details, run) => run(), server
           truncated: result.stdout.length > 16000 || result.stderr.length > 16000 };
       }
       if (name === 'firewall_status') {
-        const { available, active, status, rules, excluded, suggestions } = await remote(firewall(session, 'status'), 'Не удалось прочитать состояние UFW.');
-        return { available, active, status: status.slice(0, 16000), rules: rules.slice(0, 100), excluded, suggestions };
+        const { available, active, status, rules, excluded, suggestions, ssh, revision } = await remote(firewall(session, 'status'), 'Не удалось прочитать состояние UFW.');
+        return { available, active, status: status.slice(0, 16000), rules: rules.slice(0, 100), excluded, suggestions, ssh, revision };
+      }
+      if (name === 'propose_firewall_edit') {
+        const { revision, changes } = args;
+        const preview = await firewall(session, 'preview', { revision, changes, agent: true }).catch(error => {
+          if (error.message.includes('SSH port')) throw new Error('Порт SSH защищён или не определён. Проверьте firewall_status и исключите порты SSH.');
+          throw new Error('Проверьте firewall_status, revision и формат правил. Удалять можно только простые правила XVEI.');
+        });
+        check();
+        return propose(args.serverId, { kind: 'ufw', revision, changes, preview });
       }
       if (name === 'xvei_status' || name === 'propose_xvei_action') {
         const xvei = await remote(xveiCapabilities(session), 'Не удалось прочитать возможности XVEI.');
