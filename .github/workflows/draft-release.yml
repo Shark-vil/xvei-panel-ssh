@@ -1,0 +1,80 @@
+name: Draft release from build
+
+on:
+  workflow_dispatch:
+    inputs:
+      run_id:
+        description: 'Build desktop packages run ID (number after /actions/runs/)'
+        required: true
+        type: string
+
+concurrency: draft-release
+
+jobs:
+  draft:
+    runs-on: ubuntu-latest
+    permissions:
+      actions: read
+      contents: write
+    steps:
+      - name: Identify source build
+        id: source
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_ID: ${{ inputs.run_id }}
+        run: |
+          set -euo pipefail
+          [[ "$RUN_ID" =~ ^[0-9]+$ ]]
+          sha=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$RUN_ID" --jq '
+            select(.path == ".github/workflows/release.yml" and .status == "completed"
+              and (.event == "workflow_dispatch" or .event == "push")
+              and .head_repository.full_name == .repository.full_name) | .head_sha')
+          [[ "$sha" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::Select a completed desktop build from this repository."; exit 1; }
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ steps.source.outputs.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: ${{ inputs.run_id }}
+          pattern: desktop-*
+          path: ${{ runner.temp }}/desktop-packages
+      - name: Verify packages and create or refresh draft
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          SOURCE_SHA: ${{ steps.source.outputs.sha }}
+          PACKAGE_DIR: ${{ runner.temp }}/desktop-packages
+        run: |
+          set -euo pipefail
+          version=$(jq -er .version package.json)
+          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]
+          RELEASE_TAG="v$version"
+          if git show-ref --verify --quiet "refs/tags/$RELEASE_TAG"; then
+            [[ "$(git rev-parse "refs/tags/$RELEASE_TAG^{commit}")" == "$SOURCE_SHA" ]] ||
+              { echo "::error::$RELEASE_TAG already points to a different commit."; exit 1; }
+          fi
+          shopt -s nullglob
+          files=()
+          for package in "windows-latest exe" "ubuntu-latest AppImage" "macos-15-intel dmg"; do
+            read -r runner extension <<< "$package"
+            matches=("$PACKAGE_DIR/desktop-$runner-x64/"*-"$version"-*."$extension")
+            [[ "${#matches[@]}" == 1 && -s "${matches[0]}" ]] ||
+              { echo "::error::Expected one $extension package for $version from $runner."; exit 1; }
+            files+=("${matches[0]}")
+          done
+          if release=$(gh release view "$RELEASE_TAG" --json isDraft,targetCommitish); then
+            [[ "$(jq -r .isDraft <<< "$release")" == true ]] ||
+              { echo "::error::$RELEASE_TAG is already published."; exit 1; }
+            if ! git show-ref --verify --quiet "refs/tags/$RELEASE_TAG"; then
+              [[ "$(jq -r .targetCommitish <<< "$release")" == "$SOURCE_SHA" ]] ||
+                { echo "::error::The existing draft targets a different commit."; exit 1; }
+            fi
+          else
+            gh release create "$RELEASE_TAG" --target "$SOURCE_SHA" --title "$RELEASE_TAG" --generate-notes --draft
+          fi
+          gh release upload "$RELEASE_TAG" --clobber "${files[@]}"
+          gh release view "$RELEASE_TAG" --json url --jq .url >> "$GITHUB_STEP_SUMMARY"

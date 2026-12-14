@@ -91,4 +91,12 @@ npm run build
 docker run --rm --network none -v "$PWD:/source:ro" debian:bookworm-slim sh /source/test/transaction.sh
 ```
 
-The last command verifies apply, conflict, backup and rollback in an isolated container with a test service. Pushing a tag like `v0.1.0` runs the same build in GitHub Actions and creates a draft GitHub Release for Windows x64, Linux x64 and macOS Intel/Apple Silicon.
+The last command verifies apply, conflict, backup and rollback in an isolated container with a test service.
+
+### Prepare a GitHub release
+
+1. Commit the intended version in `package.json` and open **Actions → Build desktop packages → Run workflow** on the branch you want to build. A pushed version tag also starts a package build.
+2. Verify the commit and the three installer artifacts on the build run. Copy the number after `/actions/runs/` in its URL.
+3. Open **Actions → Draft release from build → Run workflow** and enter that number. The workflow takes the version from the build commit and uses that commit as the target for a new tag. Review and publish the draft from **Releases** when ready.
+
+If draft creation or upload fails, rerun **Draft release from build** with the same build ID. This also works for older runs whose draft step failed, while all three installer artifacts are available. If a package build fails, use **Re-run failed jobs** on the build run. GitHub lists the installer downloads under **Artifacts** on that run.
