@@ -4,3 +4,4 @@ release/
 npm-cache/
 .shots/
 *.log
+/AGENTS.md
