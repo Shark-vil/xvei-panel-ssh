@@ -135,7 +135,16 @@ else
     xray|xdns) as_service "$bin" run -test -config "$stage" ;;
     naive)
       if [ "$format" = caddyfile ]; then
-        as_service "$bin" validate --config "$stage" --adapter caddyfile
+        if [ "$target" = xvei-naive.service ] && [ "$bin" = /usr/local/bin/xvei-naive-caddy ] &&
+           [ "$file" = /etc/xvei-naive/Caddyfile ] &&
+           [ "$(systemctl show -p DynamicUser --value -- "$target")" = yes ]; then
+          systemd-run --quiet --wait --pipe --collect --service-type=exec \
+            --property=DynamicUser=yes --property=SupplementaryGroups=xraycert \
+            --property="WorkingDirectory=$workdir" --property=RuntimeMaxSec=20s \
+            -- "$bin" validate --config "$stage" --adapter caddyfile
+        else
+          as_service "$bin" validate --config "$stage" --adapter caddyfile
+        fi
       else
         as_service "$bin" validate --config "$stage"
       fi ;;

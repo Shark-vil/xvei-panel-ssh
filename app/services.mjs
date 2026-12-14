@@ -51,9 +51,14 @@ function unitService(props, kind, external) {
   const format = vpn ? 'ini' : file.endsWith('.yaml') || file.endsWith('.yml') ? 'yaml'
     : kind === 'naive' && !file.endsWith('.json') ? 'caddyfile' : kind === 'xray' || kind === 'xdns' ? 'json5' : 'json';
   const caddyAdapter = /(?:^|\s)--adapter(?:=|\s+)(\S+)/.exec(args || '')?.[1];
+  const stockNaive = kind === 'naive' && target === 'xvei-naive.service' &&
+    bin === '/usr/local/bin/xvei-naive-caddy' && file === '/etc/xvei-naive/Caddyfile';
   let reason = '';
   if (external && kind === 'xray' && target === 'xray.service') reason = 'Обнаружена внешняя панель, которая обновляет Xray.';
-  if (!file || !isPath(bin) || !isPath(workingDir === '/' ? '/root' : workingDir) || props.DynamicUser === 'yes' ||
+  if (props.DynamicUser === 'yes' && !stockNaive) {
+    reason ||= 'Редактирование недоступно: панель не поддерживает проверку конфига этой службы с DynamicUser.';
+  }
+  if (!file || !isPath(bin) || !isPath(workingDir === '/' ? '/root' : workingDir) ||
       (kind === 'naive' && caddyAdapter && caddyAdapter !== 'caddyfile')) {
     reason ||= 'Для управления конфигом нужен один абсолютный путь в ExecStart и поддерживаемый способ запуска.';
   }

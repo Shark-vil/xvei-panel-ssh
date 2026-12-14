@@ -1,7 +1,29 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { dockerService, serviceAction } from '../app/services.mjs';
+import { discover, dockerService, serviceAction } from '../app/services.mjs';
 import { EventEmitter } from 'node:events';
+
+test('discovery enables editing the stock NaïveProxy Caddyfile with DynamicUser', async () => {
+  const bin = '/usr/local/bin/xvei-naive-caddy';
+  const file = '/etc/xvei-naive/Caddyfile';
+  const unit = id => `Id=${id}\nLoadState=loaded\nActiveState=active\nDynamicUser=yes\nExecStart={ path=${bin} ; argv[]=${bin} run --config ${file} --adapter caddyfile ; }\n`;
+  const session = { client: { exec(command, callback) {
+    const channel = new EventEmitter();
+    channel.stderr = new EventEmitter(); channel.stderr.setEncoding = () => {};
+    channel.end = () => {
+      if (command.includes('systemctl show')) {
+        channel.emit('data', Buffer.from(unit('xvei-naive.service') + '\n' + unit('naive.service')));
+      }
+      channel.emit('close', 0);
+    };
+    callback(null, channel);
+  } } };
+  const services = await discover(session);
+  const stock = services.find(service => service.target === 'xvei-naive.service');
+  assert.equal(stock.file, file);
+  assert.equal(stock.readOnly, false);
+  assert.equal(services.find(service => service.target === 'naive.service').readOnly, true);
+});
 
 test('XVEI VPN containers appear with their Docker state and require the VPN label', () => {
   for (const kind of ['amneziawg', 'wireguard-wss']) {
