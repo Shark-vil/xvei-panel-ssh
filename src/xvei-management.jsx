@@ -22,7 +22,7 @@ const vpnNames = { amneziawg: 'AmneziaWG', wireguard: 'WireGuard по UDP', 'wir
 const tunnelNames = { anytls: 'AnyTLS', trusttunnel: 'TrustTunnel', shadowtls: 'ShadowTLS v3', tuic: 'TUIC' };
 const vpnPorts = { amneziawg: 51820, 'wireguard-wss': 8443 };
 const vpnRoutes = { direct: 'Напрямую', xray: 'Xray (SOCKS5)', warp: 'Cloudflare WARP', tor: 'Tor' };
-const titles = { install: 'Установить XVEI', apply: 'Применить / восстановить службы', 'update-xvei': 'Обновить XVEI', 'add-inbound': 'Установить подключение', 'inbound-mode': 'Маршрутизация службы', enable: 'Включить VPN',
+const titles = { 'vaydns-route': 'Служба за DNS-туннелем', install: 'Установить XVEI', apply: 'Применить / восстановить службы', 'update-xvei': 'Обновить XVEI', 'add-inbound': 'Установить подключение', 'inbound-mode': 'Маршрутизация службы', enable: 'Включить VPN',
   port: 'Изменить публичный порт', 'add-client': 'Добавить клиента', disable: 'Отключить VPN',
   'revoke-client': 'Отозвать клиента', config: 'Конфигурация клиента', link: 'Ссылка клиента', command: 'Команда wstunnel',
   'remove-inbound': 'Удалить подключение XVEI', 'inbound-links': 'Клиентские ссылки XVEI',
@@ -131,6 +131,26 @@ export function XveiManagement({ id, capabilities, problem, services, request, h
   const inbound = dialog === 'add-inbound';
   const kind = form.kind;
   const realityExport = ['client-link', 'inbound-links'].includes(dialog) && capabilities?.owned?.[form.tag]?.endsWith('-reality');
+  const profileOutput = output && (['link', 'config', 'inbound-links', 'client-link', 'tunnel-config'].includes(dialog) ||
+    dialog === 'add-inbound' && kind === 'vaydns');
+  const links = [];
+  const parameters = [];
+  if (profileOutput) {
+    for (const line of output.split(/\r?\n/)) {
+      if (/^[a-z][a-z0-9+.-]*:\/\/\S+$/i.test(line.trim())) links.push(line.trim());
+      else parameters.push(line);
+    }
+    if (dialog === 'tunnel-config' && ['anytls', 'tuic'].includes(kind)) {
+      const node = JSON.parse(output).outbounds[0];
+      const auth = node.uuid ? encodeURIComponent(node.uuid) + ':' : '';
+      const query = new URLSearchParams({ sni: node.tls.server_name });
+      if (node.tls.alpn) query.set('alpn', node.tls.alpn.join(','));
+      links.push(kind + '://' + auth + encodeURIComponent(node.password) + '@' +
+        node.server + ':' + node.server_port + '?' + query + '#' + encodeURIComponent(form.client));
+    }
+  }
+  const uniqueLinks = [...new Set(links)];
+  const configText = parameters.join('\n').trim();
   return <div className="forms">
     {proposal && <div className="inline">
       <button disabled={busy} onClick={() => {
@@ -167,8 +187,10 @@ export function XveiManagement({ id, capabilities, problem, services, request, h
         return <div className="data-row" key={tag}>
           <span><strong>{tag}</strong><small>{inbounds[kind] || kind}{service?.tag === tag ? ' · ' + service.mode : ''}</small></span>
           {service?.tag === tag && <button disabled={busy} onClick={() => open('inbound-mode', service)}>Изменить режим</button>}
-          <button disabled={busy} onClick={() => open('inbound-links', { tag })}>{kind === 'vaydns' ? 'Параметры клиента' :
+          <button disabled={busy} onClick={() => open('inbound-links', { tag })}>{kind === 'vaydns' ? 'Ссылка и параметры' :
             kind === 'masque' ? 'Конфигурация клиента' : 'Все ссылки'}</button>
+          {kind === 'vaydns' && capabilities.vaydnsRoute && <button disabled={busy}
+            onClick={() => open('vaydns-route', { backend: 'socks', backendPort: 10808 })}>Маршрут</button>}
           {capabilities.clients && kind !== 'vless-xdns' && /^(vless-|vmess-|trojan-)/.test(kind) && <button disabled={busy} onClick={() => void loadClients(tag)}>Пользователи</button>}
           <button disabled={busy} className="icon-button danger-text" aria-label={'Удалить ' + tag} title="Удалить подключение"
             onClick={() => open('remove-inbound', { tag })}><Trash2 size={15} /></button>
@@ -189,7 +211,8 @@ export function XveiManagement({ id, capabilities, problem, services, request, h
             onClick={() => setTunnelKind(tunnelKind === tunnel.kind ? '' : tunnel.kind)}>Клиенты</button>}
           <button disabled={busy} onClick={() => open('tunnel-enable', {
             ...tunnel, host: tunnel.host || capabilities.domainName || '', originalHost: tunnel.host,
-            originalHandshake: tunnel.handshake
+            originalHandshake: tunnel.handshake, tunnelRoute: capabilities.tunnelRoute ? (tunnel.socksPort ? 'socks' : 'direct') : '',
+            socksPort: tunnel.socksPort || 10808
           })}>{tunnel.active ? 'Настроить' : 'Запустить'}</button>
           {tunnel.active && <button disabled={busy} onClick={() => open('tunnel-disable', tunnel)}>Остановить</button>}
         </div>
@@ -198,7 +221,7 @@ export function XveiManagement({ id, capabilities, problem, services, request, h
           {tunnel.clients.map(client => <div key={client} className="data-row">
             <span>{client}</span>
             <button disabled={busy} onClick={() => open('tunnel-config', { ...tunnel, client })}>
-              {tunnel.kind === 'trusttunnel' ? 'Ссылка / QR' : 'Конфигурация'}
+              {tunnel.kind === 'shadowtls' ? 'Конфигурация' : 'Ссылка и профиль'}
             </button>
             {tunnel.clients.length > 1 && <button disabled={busy} className="icon-button danger-text"
               aria-label={'Отозвать ' + client} title="Отозвать клиента"
@@ -328,11 +351,26 @@ export function XveiManagement({ id, capabilities, problem, services, request, h
                 placeholder={form.host || 'https.example.com'} />
                 <small>Имя вашего HTTPS-сервера с TLS 1.3 на TCP 443. По умолчанию используется домен туннеля.</small></label>
             </details>}
+            {capabilities.tunnelRoute && <label>Исходящий маршрут<select value={form.tunnelRoute} onChange={field('tunnelRoute')}>
+              <option value="direct">Напрямую</option><option value="socks">Через локальный SOCKS5</option>
+            </select></label>}
+            {form.tunnelRoute === 'socks' && <label>Порт SOCKS5 на 127.0.0.1
+              <input required type="number" min="1" max="65535" value={form.socksPort} onChange={field('socksPort')} />
+            </label>}
             {form.originalHost && <p className="muted">После изменения адреса или порта экспортируйте профили заново.</p>}
           </>}
           {dialog === 'tunnel-add-client' && <label>Имя клиента<input required maxLength={32}
             pattern="[A-Za-z0-9][A-Za-z0-9_\-]{0,31}" placeholder="phone-1" value={form.client || ''} onChange={field('client')} />
             <small>До 32 букв латиницы, цифр, дефисов или подчёркиваний. Первый символ — буква или цифра.</small></label>}
+          {dialog === 'vaydns-route' && <>
+            <label>Служба<select value={form.backend} onChange={event => {
+              const backend = event.target.value;
+              setForm(previous => ({ ...previous, backend, backendPort: backend === 'socks' ? 10808 : 22 }));
+            }}><option value="socks">SOCKS5 с паролем</option><option value="ssh">SSH</option></select></label>
+            <label>Порт службы на 127.0.0.1<input required type="number" min="1" max="65535"
+              value={form.backendPort} onChange={field('backendPort')} />
+              <small>Для SOCKS5 укажите порт входящего подключения Xray с аутентификацией. Логин и пароль вводятся в клиенте.</small></label>
+          </>}
           {dialog === 'tunnel-disable' && <p>Остановить {tunnelNames[kind]}? Профили клиентов сохранятся.</p>}
           {dialog === 'tunnel-revoke-client' && <p>Отозвать доступ клиента «{form.client}»?</p>}
           {dialog === 'tunnel-config' && !output && <p>{tunnelNames[kind]} · {form.client}</p>}
@@ -357,19 +395,35 @@ export function XveiManagement({ id, capabilities, problem, services, request, h
           {dialog === 'monitor' && !output && <p>Проверить службы и подключения? XVEI применит настройки уведомлений и автоматического восстановления сервера.</p>}
           {dialog === 'monitor-init' && !output && <p>Создать файл /etc/xvei/monitor.json с настройками по умолчанию?</p>}
           {dialog === 'update-proxy' && !output && <p>Обновить {form.name} на этом сервере? Во время обновления возможен перерыв в работе службы.</p>}
-          {output && <pre className="output">{output}</pre>}
+          {output && !profileOutput && <pre className="output">{output}</pre>}
+          {profileOutput && <>
+            {uniqueLinks.map(link => <section key={link} className="data-card">
+              <strong>{link.split(':')[0].toUpperCase()} · ссылка</strong>
+              <pre className="output">{link}</pre>
+              <button type="button" onClick={() => api.copy(link).then(() => report('Ссылка скопирована', 'success')).catch(report)}>
+                <Copy size={15} />Копировать ссылку
+              </button>
+              <details><summary>QR-код</summary><QrCode text={link} report={report} copyText={false} /></details>
+            </section>)}
+            {configText && <details open={!uniqueLinks.length}>
+              <summary>{dialog === 'tunnel-config' ? 'Конфигурация клиента' : 'Параметры и сведения'}</summary>
+              <pre className="output">{configText}</pre>
+              {dialog === 'config' && <details><summary>QR-код конфигурации</summary>
+                <QrCode text={configText} report={report} copyText={false} />
+              </details>}
+              <button type="button" onClick={() => api.copy(configText).then(() => report('Параметры скопированы', 'success')).catch(report)}>
+                <Copy size={15} />Копировать параметры
+              </button>
+            </details>}
+          </>}
           {dialog === 'inbound-links' && !output && <p>Будут показаны все данные доступа «{form.tag}». Передавайте каждому клиенту только его ссылку.</p>}
           {realityExport && !output && <label>Публичный адрес сервера для ссылки
             <input value={form.host || ''} onChange={field('host')} placeholder="Автоматически по IP из XVEI" />
             <small>При NAT или другом адресе входа укажите внешний IP или домен. Проверьте адрес в ссылке перед отправкой.</small>
           </label>}
-          {output && dialog === 'tunnel-config' && kind === 'trusttunnel' && <QrCode text={output} report={report} />}
           {output && dialog === 'tunnel-config' && kind !== 'trusttunnel' &&
             <small>Сохраните как JSON и импортируйте в sing-box. Локальный прокси слушает 127.0.0.1:1080.</small>}
-          {output && ['link', 'config', 'inbound-links', 'client-link'].includes(dialog) && <>
-            {(dialog === 'inbound-links' ? output.split(/\r?\n/).map(line => line.trim()).filter(line => /^[a-z][a-z0-9+.-]*:\/\//i.test(line)) : [output])
-              .map((text, index) => <QrCode key={index} text={text} report={report} />)}
-          </>}
+
           {error && <p className="banner error" role="alert">{error}</p>}
           <div className="dialog-actions">
             {proposalId && <button className="push" type="button" onClick={() => {
@@ -379,7 +433,7 @@ export function XveiManagement({ id, capabilities, problem, services, request, h
             <button type="button" onClick={() => { setDialog(null); setOutput(''); }}>{output ? 'Закрыть' : 'Отмена'}</button>
             {output && dialog === 'tunnel-config' && kind !== 'trusttunnel' &&
               <a href={'data:application/json;charset=utf-8,' + encodeURIComponent(output)} download={kind + '-' + form.client + '.json'}>Скачать JSON</a>}
-            {output ? <button type="button" onClick={() => api.copy(output).then(() => report('Скопировано', 'success')).catch(report)}><Copy size={15} />{dialog === 'inbound-links' ? 'Копировать весь вывод' : 'Копировать'}</button> :
+            {output ? !profileOutput && <button type="button" onClick={() => api.copy(output).then(() => report('Скопировано', 'success')).catch(report)}><Copy size={15} />{dialog === 'inbound-links' ? 'Копировать весь вывод' : 'Копировать'}</button> :
               <button className="primary">{busy ? 'Выполняется…' : reads.includes(dialog) ? 'Показать' : 'Подтвердить'}</button>}
           </div>
         </fieldset>

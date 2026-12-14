@@ -35,6 +35,8 @@ export async function xveiCapabilities(session) {
     tcpReality: help.includes('vless-tcp-reality'), clientLink: help.includes('xvei client link '),
     xdns: help.includes('vless-xdns'), clients: /\bxvei client list/.test(help), monitor: /\bxvei monitor\s/.test(help),
     vaydns: /\bxvei vaydns \[status \| profile\]/.test(help),
+    tunnelParameters: help.includes("xvei tunnel config trusttunnel <name> --parameters"),
+    vaydnsRoute: help.includes("xvei vaydns route "), tunnelRoute: /xvei tunnel enable .*--socks-port/.test(help),
     socksLocal: help.includes('socks-local'), httpsProxy: help.includes('https-proxy'),
     masque: /\bhttps-proxy masque vaydns\b/.test(help),
     wireguard: help.includes('<amneziawg|wireguard|wireguard-wss>'),
@@ -134,6 +136,7 @@ export function tunnelArgs(action, form) {
       args.push(flag, host);
     }
     if (form.port) args.push('--port', port(form.port));
+    if (form.tunnelRoute) args.push('--socks-port', form.tunnelRoute === 'socks' ? port(form.socksPort) : '0');
   } else if (['add-client', 'revoke-client', 'config'].includes(action)) {
     if (!/^[a-z0-9][a-z0-9_-]{0,31}$/i.test(form.client || ''))
       throw new Error('Укажите имя клиента из 1–32 букв латиницы, цифр, дефисов или подчёркиваний.');
@@ -172,12 +175,21 @@ export async function runXvei(session, action, form = {}) {
     const output = await command(session, args, operation === 'add' || operation === 'remove');
     return operation === 'list' ? JSON.parse(output) : output;
   }
+  if (action === 'vaydns-route') {
+    if (!capabilities.vaydnsRoute) throw new Error('Обновите XVEI для настройки маршрута DNSTT.');
+    if (!['ssh', 'socks'].includes(form.backend)) throw new Error('Выберите SSH или SOCKS5.');
+    return command(session, ['vaydns', 'route', form.backend, port(form.backendPort)], true);
+  }
   if (action.startsWith('tunnel-')) {
     if (!capabilities.tunnels) throw new Error('Обновите XVEI для управления туннелями.');
     const operation = action.slice('tunnel-'.length);
     const mutation = !['list', 'config'].includes(operation);
     const output = await command(session, tunnelArgs(operation, form), mutation, undefined, form.openFirewall === true);
     if (operation === 'list') return JSON.parse(output);
+    if (operation === 'config' && form.kind === 'trusttunnel' && capabilities.tunnelParameters) {
+      const parameters = await command(session, [...tunnelArgs(operation, form), '--parameters']);
+      return output.trim() + '\n\n' + parameters.trim();
+    }
     if (!mutation) return output;
     return;
   }
