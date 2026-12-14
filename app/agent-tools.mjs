@@ -88,7 +88,7 @@ async function remote(promise, message) {
   catch { throw new Error(message); }
 }
 
-export function createToolRunner({ servers, sessionFor, propose, allowRead, getMode = () => 'changes', approve }) {
+export function createToolRunner({ audit = (_id, _details, run) => run(), servers, sessionFor, propose, allowRead, getMode = () => 'changes', approve }) {
   return async (name, args, context = {}) => {
     const tool = agentTools.find(tool => tool.name === name);
     if (!tool || !valid(tool.inputSchema, args)) throw new Error('Неизвестный инструмент или неверные аргументы.');
@@ -121,7 +121,8 @@ export function createToolRunner({ servers, sessionFor, propose, allowRead, getM
         context.progress?.({ phase: 'tool', tool: name, detail: args.command });
         const operation = (session.operations || Promise.resolve()).catch(() => {}).then(async () => {
           check();
-          return execute(session, args.command, [], { sudo: true, timeout: 120000, signal: context.signal });
+          return audit(args.serverId, { action: name, command: args.command },
+            () => execute(session, args.command, [], { sudo: true, timeout: 120000, signal: context.signal }));
         });
         session.operations = operation;
         const result = await operation;

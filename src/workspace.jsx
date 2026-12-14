@@ -352,7 +352,7 @@ function Service({ profileId, serverHost, serverLabel, service, dark, report, re
   function performApply(content = draft, hash = base.hash, proposalId) {
     setConfirm(null);
     void run(async () => {
-      const result = await api.apply(profileId, service.id, content, hash, false);
+      const result = await api.apply(profileId, service.id, content, hash, false, proposalId);
       setBase({ text: content, hash: result.hash });
       setDraft(content);
       if (proposalId) dismissProposal(proposalId);
@@ -435,7 +435,14 @@ function Service({ profileId, serverHost, serverLabel, service, dark, report, re
       <pre className="output">{logs || (busy ? 'Загрузка…' : 'Журнал пуст')}</pre>
     </>}
     {tab === 'backups' && <>
-      <div className="section-toolbar"><h3>Снимки перед применением</h3><button disabled={busy || unavailable} onClick={() => void listBackups()}><RefreshCw size={15} />Обновить</button></div>
+      <div className="section-toolbar"><h3>Резервные копии</h3>
+        <button className="primary" disabled={busy || readOnly} onClick={() => void run(async () => {
+          const id = await api.createBackup(profileId, service.id);
+          setBackups(previous => [id, ...previous.filter(item => item !== id)]);
+          report('Копия создана · ' + id, 'success');
+        })}>Создать копию</button>
+        <button disabled={busy || unavailable} onClick={() => void listBackups()}><RefreshCw size={15} />Обновить</button></div>
+      <p className="muted">Копируется файл на сервере. Несохранённые изменения редактора в копию не входят.</p>
       {backups.length ? <ul className="backup-list">{backups.map(backup => <li key={backup}>
         <Clock3 size={16} /><code>{backup}</code>
         <button disabled={busy || readOnly} onClick={() => {
@@ -475,7 +482,7 @@ function Service({ profileId, serverHost, serverLabel, service, dark, report, re
           if (current.kind === 'backup') void openBackup(current.backup);
           if (current.kind === 'action') void run(async () => {
             try {
-              setLiveState(await api.action(profileId, service.id, current.action, current.state));
+              setLiveState(await api.action(profileId, service.id, current.action, current.state, current.proposalId));
               if (current.proposalId) dismissProposal(current.proposalId);
               report('Действие службы выполнено: ' + current.label, 'success');
             } finally { await refresh(); }

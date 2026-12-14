@@ -235,3 +235,23 @@ test('SSH cancellation terminates the channel and pre-cancelled commands never s
   await assert.rejects(execute(session, 'sleep 20', [], { signal: controller.signal }), /отменена/);
   assert.equal(executed, 1);
 });
+import { auditLog } from '../app/audit.mjs';
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+
+test('AI audit records attempts and outcomes without command, content or error secrets', async t => {
+  const dir = mkdtempSync(join(tmpdir(), 'panel-audit-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const file = join(dir, 'actions.jsonl');
+  const log = auditLog(() => file, assert.fail);
+  await log('server', { action: 'config:apply', content: 'secret' }, async () => ({ hash: 'ok' }));
+  await log('server', { action: 'run_ssh_command', command: 'secret' }, async () => ({ code: 1, stderr: 'secret' }));
+  await assert.rejects(log('server', { action: 'service:start' }, async () => { throw Error('secret'); }));
+  const raw = readFileSync(file, 'utf8');
+  assert.doesNotMatch(raw, /secret/);
+  const rows = raw.trim().split('\n').map(line => JSON.parse(line));
+  assert.deepEqual(rows.map(row => row.status), ['started', 'completed', 'started', 'error', 'started', 'error']);
+  assert.equal(rows[0].id, rows[1].id);
+  assert.equal(rows[3].code, 1);
+});

@@ -4,13 +4,15 @@ import { createHash } from 'node:crypto';
 import { join } from 'node:path';
 import { connect } from './ssh.mjs';
 import { deleteProfile, findProfile, openVault, pinFingerprint, saveProfile, vaultState } from './profiles.mjs';
-import { applyConfig, backupConfig, backupList, discover, remoteConfig, serviceAction, serviceState, serviceLogs, xdnsLookup } from './services.mjs';
+import { applyConfig, createBackup, backupConfig, backupList, discover, remoteConfig, serviceAction, serviceState, serviceLogs, xdnsLookup } from './services.mjs';
 import { checkLatest, updatePage } from './updates.mjs';
 import { runXvei, xveiCapabilities } from './xvei.mjs';
 import { firewall } from './ufw.mjs';
 import { geoAssets } from './geo-assets.mjs';
 import { regexpErrors } from './xray-regexp.mjs';
 import { listSocksEndpoints, runSocksTest } from './socks.mjs';
+import { existsSync } from 'node:fs';
+import { auditLog } from './audit.mjs';
 import { setupAgent } from './agent.mjs';
 
 const indexPath = fileURLToPath(new URL('../dist/index.html', import.meta.url));
@@ -80,7 +82,16 @@ function handle(channel, action) {
   });
 }
 
+const auditFile = () => join(app.getPath('userData'), 'agent-actions.jsonl');
+const audit = auditLog(auditFile, error => dialog.showErrorBox('Журнал AI', 'Не удалось записать результат операции. ' + error.message));
+handle('agent:show-audit', () => {
+  if (!existsSync(auditFile())) throw new Error('В журнале пока нет операций AI.');
+  shell.showItemInFolder(auditFile());
+});
+const reviewed = (id, proposalId, details, run) => proposalId ? audit(id, { ...details, proposalId }, run) : run();
+
 const openAgent = setupAgent({
+  audit,
   handle, emit, getWindow: () => window, sessionFor: requireSession,
   servers: () => [...sessions.keys()].map(id => ({ id, label: findProfile(id).label })),
   canStore: () => vaultState().available
@@ -159,11 +170,11 @@ handle('app:update', () => {
 handle('app:release', version => shell.openExternal(updatePage(version)));
 handle('xvei:capabilities', id => xveiCapabilities(requireSession(id)));
 handle('firewall:request', (id, action, request) => firewall(requireSession(id), action, request));
-handle('xvei:action', (id, action, form) => {
+handle('xvei:action', (id, action, form, proposalId) => {
   const session = requireSession(id);
   const next = session.operations.catch(() => {}).then(() => {
     if (sessions.get(id) !== session) throw new Error('SSH-соединение закрыто.');
-    return runXvei(session, action, form);
+    return reviewed(id, proposalId, { action: 'xvei:' + action, service: form?.tag || form?.kind }, () => runXvei(session, action, form));
   });
   session.operations = next;
   return next;
@@ -177,12 +188,16 @@ handle('service:config', (id, service) => withService(id, service, remoteConfig)
 handle('service:geo-assets', (id, service, file) =>
   withService(id, service, (session, info) => geoAssets(session, info, join(app.getPath('userData'), 'geo-tags'), id, file)));
 handle('config:regexps', regexpErrors);
-handle('service:apply', (id, service, text, baseHash, validation) =>
-  withService(id, service, (session, info) => applyConfig(session, info, text, baseHash, validation === true), true));
+handle('service:apply', (id, service, text, baseHash, validation, proposalId) =>
+  withService(id, service, (session, info) =>
+    reviewed(id, proposalId, { action: 'config:apply', service, path: info.file, before: baseHash, content: text },
+      () => applyConfig(session, info, text, baseHash, validation === true)), true));
 handle('service:state', (id, service) => withService(id, service, serviceState));
-handle('service:action', (id, service, action, expectedState) =>
-  withService(id, service, (session, info) => serviceAction(session, info, action, expectedState), true));
+handle('service:action', (id, service, action, expectedState, proposalId) =>
+  withService(id, service, (session, info) => reviewed(id, proposalId, { action: 'service:' + action, service },
+    () => serviceAction(session, info, action, expectedState)), true));
 handle('service:logs', (id, service) => withService(id, service, serviceLogs));
+handle('service:create-backup', (id, service) => withService(id, service, createBackup, true));
 handle('service:backups', (id, service) => withService(id, service, backupList));
 handle('service:backup', (id, service, backup) =>
   withService(id, service, (session, info) => backupConfig(session, info, backup)));

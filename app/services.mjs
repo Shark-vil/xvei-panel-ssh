@@ -157,6 +157,14 @@ function transactionArgs(service) {
     service.image ?? '', service.containerFile ?? ''];
 }
 
+export async function createBackup(session, service) {
+  assertWritable(service);
+  if (!service.file) throw new Error('Путь конфигурации не найден.');
+  const id = (await checked(session, applyScript, ['backup', ...transactionArgs(service)], { sudo: true })).trim();
+  if (!isBackup(id)) throw new Error('Не удалось подтвердить создание копии. Обновите список.');
+  return id;
+}
+
 export async function backupList(session, service) {
   if (!service.file) return [];
   const text = await checked(session, applyScript, ['list', ...transactionArgs(service)], { sudo: true });

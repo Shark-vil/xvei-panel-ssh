@@ -51,6 +51,8 @@ export function AgentSettings({ settings, onSave }) {
     <fieldset disabled={busy}>
       <label className="check"><input type="checkbox" checked={form.enabled}
         onChange={event => setForm({ ...form, enabled: event.target.checked })} />Включить AI агента и локальный MCP</label>
+      <div className="inline"><button type="button" onClick={() => api.showAudit().catch(problem => setError(problem.message))}>Показать журнал AI в папке</button>
+        <small>Локальный журнал операций и результатов. Вместо команд и конфигураций сохраняются их хеши.</small></div>
       <label>Режим разрешений<select value={form.permissionMode} onChange={field('permissionMode')} aria-describedby="agent-permissions">
         {Object.entries(permissionModes).map(([id, [label]]) => <option key={id} value={id}>{label}</option>)}
       </select></label>

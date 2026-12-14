@@ -6,7 +6,7 @@ import { agentSettings, defaultAgentSettings, runAgent } from './agent-api.mjs';
 import { startMcp } from './agent-mcp.mjs';
 import { createToolRunner } from './agent-tools.mjs';
 
-export function setupAgent({ handle, emit, getWindow, servers, sessionFor, canStore }) {
+export function setupAgent({ audit, handle, emit, getWindow, servers, sessionFor, canStore }) {
   let settings = defaultAgentSettings;
   let mcp;
   let error = '';
@@ -40,6 +40,7 @@ export function setupAgent({ handle, emit, getWindow, servers, sessionFor, canSt
     } finally { emit('agent:approval', null); approval = undefined; context.progress?.({ phase: 'resume' }); }
   }
   const run = createToolRunner({
+    audit,
     servers, sessionFor,
     getMode: () => settings.permissionMode,
     approve: (context, name, detail) => ask(context, 'Разрешить вызов ' + name + '?',

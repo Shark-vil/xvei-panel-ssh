@@ -26,6 +26,7 @@ contextBridge.exposeInMainWorld('panel', {
   config: invoke('service:config'), apply: invoke('service:apply'), action: invoke('service:action'),
   serviceState: invoke('service:state'),
   geoAssets: invoke('service:geo-assets'), regexpErrors: invoke('config:regexps'),
+  createBackup: invoke('service:create-backup'), showAudit: invoke('agent:show-audit'),
   logs: invoke('service:logs'), backups: invoke('service:backups'), backup: invoke('service:backup'),
   dns: invoke('service:dns'), shellStart: invoke('shell:start'), shellWrite: invoke('shell:write'),
   shellResize: invoke('shell:resize'), shellStop: invoke('shell:stop'), onShell: listen('shell:event'),

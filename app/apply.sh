@@ -41,7 +41,7 @@ if [ "$op" = list ]; then
   find "$backupdir" -maxdepth 1 -type f ! -name '.*' -printf '%f\n' | sort -r
   exit
 fi
-[ "$op" = apply ] || [ "$op" = validate ] || fail 'Неизвестная операция.'
+[ "$op" = backup ] || [ "$op" = apply ] || [ "$op" = validate ] || fail 'Неизвестная операция.'
 [ "$(id -u)" = 0 ] || fail 'Для изменения конфигурации нужны права root или sudo.'
 protected_directory "$directory" || fail 'Каталог конфигурации доступен для записи другим пользователям.'
 [ ! -L "$backupdir" ] || fail 'Недопустимый каталог резервных копий.'
@@ -52,7 +52,8 @@ exec 9>"$backupdir/.lock"
 flock -n 9 || fail 'Этот конфиг уже изменяется. Повторите после завершения операции.'
 
 hash() { sha256sum -- "$1" | cut -d ' ' -f 1; }
-[ "$(hash "$file")" = "$arg" ] || fail 'Конфигурация изменилась на сервере. Загрузите её заново.'
+if [ "$op" = backup ]; then arg=$(hash "$file"); fi
+[ -n "$arg" ] && [ "$(hash "$file")" = "$arg" ] || fail 'Конфигурация изменилась на сервере. Загрузите её заново.'
 
 stage=''
 vpn_stage=''
@@ -97,6 +98,18 @@ cleanup() {
 
 trap cleanup EXIT
 trap 'exit 1' HUP INT TERM
+save_backup() {
+  backup=$(mktemp "$backupdir/$(date -u +%Y%m%dT%H%M%SZ)-XXXXXXXX")
+  cat -- "$file" > "$backup"
+  [ "$(hash "$backup")" = "$arg" ] && [ "$(hash "$file")" = "$arg" ] ||
+    fail 'Конфигурация изменилась на сервере. Загрузите её заново.'
+  keep_backup=1
+}
+if [ "$op" = backup ]; then
+  save_backup
+  basename -- "$backup"
+  exit 0
+fi
 stage=$(mktemp "$directory/.panel-stage.XXXXXXXX.$name")
 head -c 1048577 > "$stage"
 [ "$(stat -c %s -- "$stage")" -le 1048576 ] || fail 'Конфигурация превышает 1 МБ.'
@@ -168,11 +181,7 @@ if [ "$was_active" = 1 ] && { [ "$service" = wireguard ] || [ "$service" = amnez
    grep -Eiq '^[[:space:]]*SaveConfig[[:space:]]*=[[:space:]]*true([[:space:]]*(#.*)?)?$' "$file" "$stage"; then
   fail 'SaveConfig = true перезаписывает файл при остановке VPN. Остановите службу, перечитайте конфигурацию и повторите применение.'
 fi
-backup=$(mktemp "$backupdir/$(date -u +%Y%m%dT%H%M%SZ)-XXXXXXXX")
-cat -- "$file" > "$backup"
-[ "$(hash "$backup")" = "$arg" ] && [ "$(hash "$file")" = "$arg" ] ||
-  fail 'Конфигурация изменилась на сервере. Загрузите её заново.'
-keep_backup=1
+save_backup
 rollback_pending=1
 mv -fT -- "$stage" "$file"
 stage=''

@@ -111,10 +111,17 @@ export function Editor({ value, format, dark, readOnly, onChange, report, xray, 
   useEffect(() => { view.current?.dispatch({ effects: theme.current.reconfigure(dark ? oneDark : []) }); }, [dark]);
   useEffect(() => { view.current?.dispatch({ effects: writable.current.reconfigure(EditorState.readOnly.of(readOnly)) }); }, [readOnly]);
 
-  const copy = async () => {
+  const [copied, setCopied] = useState('');
+  const copyTimer = useRef();
+  useEffect(() => () => clearTimeout(copyTimer.current), []);
+  const copy = async kind => {
     try {
-      const text = selectedBlock(view.current);
-      if (text) { await window.panel.copy(text); report('Блок скопирован', 'success'); }
+      const text = kind === 'all' ? view.current.state.sliceDoc() : selectedBlock(view.current);
+      if (!text) throw new Error('Нет текста для копирования.');
+      await window.panel.copy(text);
+      clearTimeout(copyTimer.current);
+      setCopied(kind);
+      copyTimer.current = setTimeout(() => setCopied(''), 1800);
     } catch (error) { report(error); }
   };
   const paste = async (replaceSelection = false) => {
@@ -151,7 +158,11 @@ export function Editor({ value, format, dark, readOnly, onChange, report, xray, 
   return <div className={compact ? 'editor-frame object-editor-frame' : 'editor-frame'}>
     {!compact && <div className="editor-tools">
       <span className="format-tag">{format === 'caddyfile' ? 'Caddyfile' : format.toUpperCase()}</span>
-      <button onClick={() => void copy()} title="Копировать выделение или блок под курсором"><Copy size={15} />Копировать блок</button>
+      <button type="button" disabled={!value} onClick={() => void copy('all')} aria-live="polite">
+        {copied === 'all' ? '✓ Скопировано' : <><Copy size={15} />Копировать всё</>}</button>
+      {['json', 'json5', 'yaml'].includes(format) && <button type="button" disabled={!value} onClick={() => void copy('block')}
+        aria-live="polite" title="Копировать выделение или блок под курсором">
+        {copied === 'block' ? '✓ Скопировано' : <><Copy size={15} />Копировать блок</>}</button>}
       <button disabled={readOnly} onClick={() => void paste()}><ClipboardPaste size={15} />Вставить</button>
       <button disabled={readOnly || !hasSelection} onClick={() => void paste(true)} title="Заменить выделение содержимым буфера обмена"><Replace size={15} />Заменить</button>
       {['json', 'json5', 'yaml'].includes(format) && <button disabled={readOnly} onClick={() => void prettify()} title="Форматировать документ"><AlignLeft size={15} />Pretty Print</button>}

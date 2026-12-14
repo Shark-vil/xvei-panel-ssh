@@ -43,6 +43,10 @@ manage() {
 }
 
 original=$(digest)
+manual=$(manage backup '')
+[ -n "$manual" ] && [ "$(manage list '')" = "$manual" ]
+[ "$(manage read "$manual")" = "$(cat "$TEST_CONFIG")" ]
+[ "$(digest)" = "$original" ]
 printf '%s\n' '{"tag":"test"}' | manage validate "$original"
 [ "$(digest)" = "$original" ]
 printf '%s\n' '{"tag":"test"}' | manage apply "$original"

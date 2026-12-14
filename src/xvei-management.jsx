@@ -114,7 +114,7 @@ export function XveiManagement({ id, capabilities, problem, services, request, h
     setError('');
     if (!readOnly) onBusy(true);
     try {
-      const result = await api.xveiAction(id, dialog, form);
+      const result = await api.xveiAction(id, dialog, form, proposalId);
       if (proposalId) dismissProposal(proposalId);
       if (realityExport) setOutput(realityLinks(result.trim(), form.tag, form.host));
       else if (withOutput.includes(dialog) || dialog === 'add-inbound' && kind === 'vaydns')
