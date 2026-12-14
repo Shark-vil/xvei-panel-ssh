@@ -4,7 +4,8 @@ import test from 'node:test';
 import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import Markdown from 'react-markdown';
-import { runXvei } from '../app/xvei.mjs';
+import { realityLinks } from '../src/xray-links.mjs';
+import { runXvei, xveiCapabilities } from '../app/xvei.mjs';
 
 function xveiSession(commands, response) {
   return { client: { exec(command, callback) {
@@ -17,6 +18,37 @@ function xveiSession(commands, response) {
     callback(null, channel);
   } } };
 }
+
+test('client reads use current Xray tags without transferring installer ownership', async () => {
+  const commands = [];
+  const tag = 'vless-xhttp';
+  const state = { owned: { vless_reality: 'vless-xhttp-reality' }, rows: [
+    ['socks-amnezia-wg', 'socks'], ['socks-in', 'socks'], [tag, 'vless', 'xhttp', 'reality']
+  ] };
+  const session = xveiSession(commands, command => {
+    if (command.includes('exec "$bin" help')) return 'xvei add-inbound <type>\nxvei client list\nxvei client link <tag>';
+    if (command.includes('python3 -c')) return JSON.stringify(state);
+    if (command.endsWith("'client' 'list' 'vless-xhttp'")) return '[{"name":"sharkvil"}]';
+    if (command.endsWith("'links' 'vless-xhttp'") || command.endsWith("'client' 'link' 'vless-xhttp' 'sharkvil'"))
+      return 'vless://11111111-1111-4111-8111-111111111111@192.0.2.1:443?security=reality&sni=site.example.org&pbk=' +
+        'a'.repeat(43) + '&sid=abcd&type=xhttp&path=%2Fdemo&mode=auto';
+    throw Error('Unexpected XVEI operation');
+  });
+  const result = await xveiCapabilities(session);
+  assert.deepEqual(result.owned, {});
+  assert.deepEqual(result.clientInbounds, { [tag]: { protocol: 'vless', network: 'xhttp', reality: true } });
+  assert.deepEqual(await runXvei(session, 'clients-list', { tag }), [{ name: 'sharkvil' }]);
+  for (const action of ['inbound-links', 'client-link']) {
+    const link = realityLinks(await runXvei(session, action, { tag, client: 'sharkvil' }), tag);
+    assert.equal(new URL(link).searchParams.get('path'), '/demo');
+  }
+  for (const action of ['client-add', 'client-remove', 'remove-inbound'])
+    await assert.rejects(runXvei(session, action, { tag, client: 'sharkvil' }), /только для чтения|не принадлежит/);
+  state.owned[tag] = 'vless-xhttp-reality';
+  assert.deepEqual((await xveiCapabilities(session)).owned, { [tag]: 'vless-xhttp-reality' });
+  state.rows.push([tag, 'socks']);
+  await assert.rejects(runXvei(session, 'clients-list', { tag }), /не найден/);
+});
 
 test('invalid XVEI help never triggers a fresh installation', async () => {
   const commands = [];

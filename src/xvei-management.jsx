@@ -139,7 +139,10 @@ export function XveiManagement({ id, capabilities, problem, services, request, h
   const inbound = dialog === 'add-inbound';
   const destructive = /remove|revoke|disable/.test(dialog);
   const kind = form.kind;
-  const realityExport = ['client-link', 'inbound-links'].includes(dialog) && capabilities?.owned?.[form.tag]?.endsWith('-reality');
+  const clientInbounds = capabilities?.clientInbounds || {};
+  const owned = capabilities?.owned || {};
+  const connections = { ...owned, ...clientInbounds };
+  const realityExport = ['client-link', 'inbound-links'].includes(dialog) && clientInbounds[form.tag]?.reality;
   const profileOutput = output && (['link', 'config', 'inbound-links', 'client-link', 'tunnel-config'].includes(dialog) ||
     dialog === 'add-inbound' && kind === 'vaydns');
   const links = [];
@@ -180,19 +183,23 @@ export function XveiManagement({ id, capabilities, problem, services, request, h
           { kind: 'vless-tcp-reality', port: 443, mode: 'xray' } : { kind: 'vless-tls', mode: 'xray' })}><Plus size={16} />Добавить подключение</button>
       </div>
       {!capabilities.inbound && <p className="muted">Обновите XVEI для установки подключений из панели.</p>}
-      {capabilities.inbound && !Object.keys(capabilities.owned || {}).length && <p>Управляемых подключений пока нет.</p>}
-      {Object.entries(capabilities.owned || {}).map(([tag, kind]) => {
+      {capabilities.configError ? <p role="alert">Не удалось прочитать config.json. Проверьте синтаксис и права доступа к файлу.</p> : capabilities.inbound && !Object.keys(connections).length && <p>Управляемых подключений пока нет.</p>}
+      {Object.keys(connections).map(tag => {
+        const managed = Object.hasOwn(owned, tag);
+        const kind = managed ? owned[tag] : '';
+        const client = Object.hasOwn(clientInbounds, tag) && clientInbounds[tag];
+        const description = client ? [client.protocol.toUpperCase(), client.network, client.reality && 'REALITY'].filter(Boolean).join(' · ') : inbounds[kind] || kind;
         const service = capabilities.existing?.[kind];
         return <div className="data-row" key={tag}>
-          <span><strong>{tag}</strong><small>{inbounds[kind] || kind}{service?.tag === tag ? ' · ' + service.mode : ''}</small></span>
+          <span><strong>{tag}</strong><small>{description}{!managed && ' · Из config.json, только чтение'}{service?.tag === tag ? ' · ' + service.mode : ''}</small></span>
           {service?.tag === tag && <button disabled={busy} onClick={() => open('inbound-mode', service)}>Изменить режим</button>}
           <button disabled={busy} onClick={() => open('inbound-links', { tag })}>{kind === 'vaydns' ? 'Ссылка и параметры' :
             kind === 'masque' ? 'Конфигурация клиента' : 'Все ссылки'}</button>
           {kind === 'vaydns' && capabilities.vaydnsRoute && <button disabled={busy}
             onClick={() => open('vaydns-route', { backend: 'socks', backendPort: 10808 })}>Маршрут</button>}
-          {capabilities.clients && kind !== 'vless-xdns' && /^(vless-|vmess-|trojan-)/.test(kind) && <button disabled={busy} onClick={() => void loadClients(tag)}>Пользователи</button>}
-          <button disabled={busy} className="icon-button danger-text" aria-label={'Удалить ' + tag} title="Удалить подключение"
-            onClick={() => open('remove-inbound', { tag })}><Trash2 size={15} /></button>
+          {capabilities.clients && client && <button disabled={busy} onClick={() => void loadClients(tag)}>Пользователи</button>}
+          {managed && <button disabled={busy} className="icon-button danger-text" aria-label={'Удалить ' + tag} title="Удалить подключение"
+            onClick={() => open('remove-inbound', { tag })}><Trash2 size={15} /></button>}
         </div>;
       })}
     </section>
@@ -230,12 +237,13 @@ export function XveiManagement({ id, capabilities, problem, services, request, h
         </div>}
       </div>)}
     </section>}
-    {clientTag && Object.hasOwn(capabilities.owned || {}, clientTag) && <section className="data-card"><div className="section-toolbar"><h3>Пользователи · {clientTag}</h3>
-      <button disabled={busy} onClick={() => open('client-add', { tag: clientTag })}><Plus size={15} />Пользователь</button></div>
+    {clientTag && Object.hasOwn(clientInbounds, clientTag) && <section className="data-card"><div className="section-toolbar"><h3>Пользователи · {clientTag}</h3>
+      {Object.hasOwn(owned, clientTag) && <button disabled={busy} onClick={() => open('client-add', { tag: clientTag })}><Plus size={15} />Пользователь</button>}</div>
       {!capabilities.clientLink && <p className="muted">Для персональных ссылок и QR-кодов нужна версия XVEI с командой client link.</p>}
+      {!inboundClients.length && <p>Пользователей пока нет.</p>}
       {inboundClients.map((client, index) => <div className="data-row" key={index}><span>{client.name || 'Без имени'}</span>
         {capabilities.clientLink && client.name && <button disabled={busy} onClick={() => open('client-link', { tag: clientTag, client: client.name })}>Ссылка / QR</button>}
-        <button disabled={busy || !client.name} className="danger-text" onClick={() => open('client-remove', { tag: clientTag, client: client.name })}>Удалить</button>
+        {Object.hasOwn(owned, clientTag) && <button disabled={busy || !client.name} className="danger-text" onClick={() => open('client-remove', { tag: clientTag, client: client.name })}>Удалить</button>}
       </div>)}
     </section>}
     <section className="data-card">

@@ -29,10 +29,49 @@ export async function xveiCapabilities(session) {
     throw new Error(result.stderr || 'Не удалось прочитать xvei help. Проверьте установку XVEI и права sudo.');
   }
   const help = result.stdout;
-  const metadata = await checked(session, 'command -v python3 >/dev/null || { echo "Для чтения настроек XVEI установите python3." >&2; exit 1; }; python3 -c "$1"',
-    ['import json\nfrom pathlib import Path\np=Path("/usr/local/etc/xray/xvei-state.json")\ns=json.loads(p.read_text()) if p.is_file() else {}\nprint(json.dumps({"domain": bool(s.get("domain")), "domainName": s.get("domain"), "owned": (s.get("owned") or {}).get("inbounds", {}), "existing": {k: {"tag": s[k].get("tag"), "mode": s[k].get("mode", "xray")} for k in ("hysteria2", "turnable", "naive") if isinstance(s.get(k), dict) and s[k].get("tag")}, "configured": p.is_file()}))'],
-    { sudo: true });
-  const state = JSON.parse(metadata);
+  const metadata = await checked(session, launcher + 'command -v python3 >/dev/null || { echo "Для чтения настроек XVEI установите python3." >&2; exit 1; }; python3 -c "$1" "$(dirname -- "$real")/pyengine"',
+    [`import json, os, sys
+from pathlib import Path
+sys.path.insert(0, sys.argv[1])
+try:
+    import json5lite
+except ImportError:
+    json5lite = json
+p = Path(os.getenv("XVEI_STATE", "/usr/local/etc/xray/xvei-state.json"))
+s = json.loads(p.read_text()) if p.is_file() else {}
+config = Path(os.getenv("XVEI_XRAY_CONFIG", "/usr/local/etc/xray/config.json"))
+try:
+    text = config.read_text() if config.is_file() else ""
+    cfg = json5lite.loads(text) if text.strip() else {}
+    if not isinstance(cfg, dict) or not isinstance(cfg.get("inbounds", []), list):
+        cfg = None
+except (ValueError, OSError):
+    cfg = None
+rows = []
+for ib in (cfg or {}).get("inbounds") or []:
+    if isinstance(ib, dict) and isinstance(ib.get("tag"), str):
+        stream = ib.get("streamSettings") if isinstance(ib.get("streamSettings"), dict) else {}
+        rows.append([ib["tag"], ib.get("protocol"), stream.get("method") or stream.get("network") or "tcp", stream.get("security")])
+print(json.dumps({"domain": bool(s.get("domain")), "domainName": s.get("domain"),
+    "owned": (s.get("owned") or {}).get("inbounds", {}), "rows": rows, "configError": cfg is None,
+    "existing": {k: {"tag": s[k].get("tag"), "mode": s[k].get("mode", "xray")}
+                 for k in ("hysteria2", "turnable", "naive") if isinstance(s.get(k), dict) and s[k].get("tag")},
+    "configured": p.is_file()}))`], { sudo: true });
+  const { rows = [], ...state } = JSON.parse(metadata);
+  // A renamed inbound must not inherit ownership from the old tag.
+  const clientKind = kind => kind !== 'vless-xdns' && /^(vless|vmess|trojan)-/.test(kind);
+  const clients = new Map();
+  const seen = new Set();
+  for (const [name, protocol, network, security] of rows) {
+    if (seen.has(name)) { clients.delete(name); continue; }
+    seen.add(name);
+    if (!/^[\w.][\w.-]{0,47}$/.test(name) || !['vless', 'vmess', 'trojan'].includes(protocol)) continue;
+    if (Object.hasOwn(state.owned || {}, name) && !clientKind(state.owned[name])) continue;
+    clients.set(name, { protocol, network, reality: protocol === 'vless' && security === 'reality' });
+  }
+  state.clientInbounds = Object.fromEntries(clients);
+  state.owned = Object.fromEntries(Object.entries(state.owned || {}).filter(([name, kind]) =>
+    !clientKind(kind) || clients.has(name) && kind.startsWith(clients.get(name).protocol + '-')));
   return { ...state, inbound: /\bxvei add-inbound\b/.test(help), vpn: /\bxvei vpn enable\b/.test(help),
     setup: /\bxvei init\s/.test(help), domainInput: /\[--domain D --email E\]/.test(help),
     tcpReality: help.includes('vless-tcp-reality'), clientLink: help.includes('xvei client link '),
@@ -166,8 +205,12 @@ export async function runXvei(session, action, form = {}) {
     return command(session, ['init'], true);
   }
   if (!capabilities) throw new Error('На сервере не найден совместимый XVEI.');
+  const managed = Object.hasOwn(capabilities.owned, form.tag);
+  const clientInbound = Object.hasOwn(capabilities.clientInbounds, form.tag);
   if (['clients-list', 'client-link', 'client-add', 'client-remove'].includes(action)) {
-    if (!capabilities.clients || !Object.hasOwn(capabilities.owned || {}, form.tag)) throw new Error('Обновите XVEI для управления пользователями.');
+    if (!clientInbound) throw new Error('Вход не найден в config.json. Обновите список подключений XVEI.');
+    if (!managed && ['client-add', 'client-remove'].includes(action)) throw new Error('Подключение доступно только для чтения.');
+    if (!capabilities.clients) throw new Error('Обновите XVEI для управления пользователями.');
     if (action === 'client-link' && !capabilities.clientLink) throw new Error('Обновите XVEI для получения персональной ссылки.');
     const operation = { 'clients-list': 'list', 'client-link': 'link', 'client-add': 'add', 'client-remove': 'remove' }[action];
     const args = ['client', operation, tag(form.tag)];
@@ -246,7 +289,7 @@ export async function runXvei(session, action, form = {}) {
     return;
   }
   if (action === 'remove-inbound' || action === 'inbound-links') {
-    if (!capabilities.inbound || !Object.hasOwn(capabilities.owned || {}, form.tag)) throw new Error('Подключение не принадлежит XVEI.');
+    if (!capabilities.inbound || !(managed || action === 'inbound-links' && clientInbound)) throw new Error('Подключение не принадлежит XVEI.');
     if (action === 'inbound-links') {
       const kind = capabilities.owned[form.tag];
       if (kind === 'vaydns') return command(session, ['vaydns', 'profile']);

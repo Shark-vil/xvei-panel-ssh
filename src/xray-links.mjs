@@ -33,6 +33,10 @@ export function realityLinks(output, tag, address) {
     url.hash = ++count === 1 ? tag : tag + '-' + count;
     return url.href;
   });
+  if (!count && output.includes('missing server IP for REALITY'))
+    throw new Error('В XVEI нет IP сервера. Задайте его через xvei set-meta --server-ip <IP> или создайте ссылку в редакторе Xray.');
+  if (!count && output.includes('no clients')) throw new Error('В этом входе нет пользователей. Добавьте пользователя в настройках Xray.');
+  if (!count && output.includes('invalid REALITY key')) throw new Error('Проверьте privateKey, serverNames и shortIds в настройках REALITY.');
   if (!count) throw new Error('XVEI не вернул ссылку REALITY. Проверьте адрес сервера, пользователей и ключи.');
   return result;
 }
