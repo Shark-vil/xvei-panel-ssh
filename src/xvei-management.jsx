@@ -4,7 +4,7 @@ import { Modal } from './dialogs.jsx';
 import { QrCode } from './qr-code.jsx';
 import { RealityTarget } from './xray-input.jsx';
 import { realityLinks } from './xray-links.mjs';
-import { dnsKinds, inboundAvailable } from '../app/xvei-kinds.mjs';
+import { dnsKinds, inboundAvailable, vkTurnKinds } from '../app/xvei-kinds.mjs';
 
 const api = window.panel;
 const inbounds = {
@@ -13,6 +13,7 @@ const inbounds = {
   'vless-xhttp-tls': 'VLESS XHTTP TLS', 'trojan-tcp': 'Trojan TCP', 'trojan-ws': 'Trojan WebSocket',
   'vmess-ws': 'VMess WebSocket', shadowsocks: 'Shadowsocks', hysteria2: 'Hysteria 2', naive: 'NaïveProxy',
   turnable: 'Turnable', 'vless-xdns': 'XDNS', vaydns: 'DNSTT / VayDNS',
+  'vk-turn-vless': 'vk-turn-proxy · VLESS', 'vk-turn-wireguard': 'vk-turn-proxy · WireGuard',
   'socks-local': 'SOCKS5 на сервере', 'https-proxy': 'HTTPS-прокси', masque: 'MASQUE (HTTP/2)'
 };
 const ports = { 'vless-tcp-reality': 443, 'vless-xhttp-reality': 8443, shadowsocks: 5465, hysteria2: 443, naive: 8443, turnable: 56000 };
@@ -28,11 +29,12 @@ const titles = { 'vaydns-route': 'Служба за DNS-туннелем', insta
   'remove-inbound': 'Удалить подключение XVEI', 'inbound-links': 'Клиентские ссылки XVEI',
   monitor: 'Мониторинг XVEI', 'monitor-init': 'Создать настройки мониторинга',
   'check-updates': 'Проверка обновлений XVEI', 'update-proxy': 'Обновление службы', route: 'Исходящий маршрут VPN',
+  'vk-turn-update': 'Обновить vk-turn-proxy', 'vk-turn-call': 'Сменить ссылку на звонок',
   'tunnel-enable': 'Настроить туннель', 'tunnel-disable': 'Остановить туннель',
   'tunnel-add-client': 'Добавить клиента', 'tunnel-revoke-client': 'Отозвать клиента', 'tunnel-config': 'Профиль клиента',
   'client-add': 'Добавить пользователя', 'client-remove': 'Удалить пользователя', 'remove-proxy': 'Удалить исходящее подключение' };
 const reads = ['tunnel-config', 'config', 'link', 'command', 'inbound-links', 'client-link', 'check-updates'];
-const withOutput = [...reads, 'monitor', 'monitor-init', 'update-proxy', 'install', 'apply', 'update-xvei'];
+const withOutput = [...reads, 'monitor', 'monitor-init', 'update-proxy', 'install', 'apply', 'update-xvei', 'vk-turn-update', 'vk-turn-call'];
 
 export function XveiManagement({ id, capabilities, problem, services, request, hasDraft, onMutation, onBusy, report, serverLabel, proposal, dismissProposal }) {
   const [dialog, setDialog] = useState(null);
@@ -142,8 +144,10 @@ export function XveiManagement({ id, capabilities, problem, services, request, h
   const clientInbounds = capabilities?.clientInbounds || {};
   const owned = capabilities?.owned || {};
   const connections = { ...owned, ...clientInbounds };
+  const vkTurnProfile = output && ['inbound-links', 'vk-turn-call'].includes(dialog) &&
+    vkTurnKinds.includes(owned[form.tag]) ? JSON.parse(output) : null;
   const realityExport = ['client-link', 'inbound-links'].includes(dialog) && clientInbounds[form.tag]?.reality;
-  const profileOutput = output && (['link', 'config', 'inbound-links', 'client-link', 'tunnel-config'].includes(dialog) ||
+  const profileOutput = output && !vkTurnProfile && (['link', 'config', 'inbound-links', 'client-link', 'tunnel-config'].includes(dialog) ||
     dialog === 'add-inbound' && kind === 'vaydns');
   const links = [];
   const parameters = [];
@@ -179,6 +183,8 @@ export function XveiManagement({ id, capabilities, problem, services, request, h
     {capabilities && <>
     <section className="data-card">
       <div className="section-toolbar"><h3><Cable size={17} />Подключения XVEI</h3>
+        {capabilities.vkTurn && Object.values(owned).some(kind => vkTurnKinds.includes(kind)) &&
+          <button disabled={busy} onClick={() => open('vk-turn-update')}><RefreshCw size={15} />Обновить vk-turn-proxy</button>}
         <button className="primary" disabled={busy || !capabilities.inbound} onClick={() => open('add-inbound', capabilities.tcpReality ?
           { kind: 'vless-tcp-reality', port: 443, mode: 'xray' } : { kind: 'vless-tls', mode: 'xray' })}><Plus size={16} />Добавить подключение</button>
       </div>
@@ -197,7 +203,9 @@ export function XveiManagement({ id, capabilities, problem, services, request, h
               'Перед получением ссылок и применением настроек обновите XVEI на сервере.'}</small>}</span>
           {service?.tag === tag && <button disabled={busy} onClick={() => open('inbound-mode', service)}>Изменить режим</button>}
           <button disabled={busy} onClick={() => open('inbound-links', { tag })}>{kind === 'vaydns' ? 'Ссылка и параметры' :
-            kind === 'masque' ? 'Конфигурация клиента' : 'Все ссылки'}</button>
+            kind === 'masque' || vkTurnKinds.includes(kind) ? 'Конфигурация клиента' : 'Все ссылки'}</button>
+          {capabilities.vkTurn && vkTurnKinds.includes(kind) && <button disabled={busy}
+            onClick={() => open('vk-turn-call', { tag })}>Сменить ссылку</button>}
           {kind === 'vaydns' && capabilities.vaydnsRoute && <button disabled={busy}
             onClick={() => open('vaydns-route', { backend: 'socks', backendPort: 10808 })}>Маршрут</button>}
           {capabilities.clients && client && <button disabled={busy} onClick={() => void loadClients(tag)}>Пользователи</button>}
@@ -306,6 +314,10 @@ export function XveiManagement({ id, capabilities, problem, services, request, h
           {dialog === 'install' && !output && <p>Установить XVEI с GitHub и подготовить зависимости? После установки выберите службу и задайте её параметры здесь. Существующий Xray будет принят под управление без замены конфигурации.</p>}
           {dialog === 'apply' && !output && <p>Повторить применение сохранённых настроек, проверить конфигурации и запустить службы? Активные службы могут быть перезапущены.</p>}
           {dialog === 'update-xvei' && !output && <p>Загрузить текущую версию XVEI с GitHub? После обновления возможности сервера будут перечитаны.</p>}
+          {dialog === 'vk-turn-update' && !output && <p>Установить актуальную версию vk-turn-proxy? Активные службы vk-turn-proxy будут перезапущены.</p>}
+          {dialog === 'vk-turn-call' && !output && <label>Новая ссылка на звонок
+            <input type="url" required value={form.dest || ''} onChange={field('dest')} placeholder="https://vk.com/call/join/…" />
+            <small>Замените команду запуска на клиенте после сохранения.</small></label>}
           {inbound && <>
             <label>Тип подключения<select value={kind} onChange={event => {
               const next = event.target.value;
@@ -319,10 +331,16 @@ export function XveiManagement({ id, capabilities, problem, services, request, h
             {kind === 'turnable' && <label>Ссылка или ID звонка VK
               <input value={form.dest || ''} onChange={field('dest')} required placeholder="https://vk.com/call/join/…" />
               <small>VK видит IP-адрес сервера.</small></label>}
+            {vkTurnKinds.includes(kind) && <>
+              <label>Ссылка на звонок<input type="url" required value={form.dest || ''} onChange={field('dest')}
+                placeholder="https://vk.com/call/join/…" /></label>
+              <label>Публичный UDP-порт<input type="number" min="1" max="65535" value={form.port || ''} onChange={field('port')}
+                placeholder="Автоматически, начиная с 56000" /></label>
+            </>}
             {kind === 'shadowsocks' && <label>Шифр<select value={form.method} onChange={field('method')}>
               {[...new Set([...ciphers, form.method].filter(Boolean))].map(cipher => <option key={cipher}>{cipher}</option>)}</select></label>}
             {['hysteria2', 'naive', 'turnable'].includes(kind) && modeInput}
-            {['vless-tls', 'vless-ws', 'vless-xhttp-tls', 'trojan-tcp', 'trojan-ws', 'vmess-ws', 'naive', 'https-proxy', 'masque'].includes(kind) && !capabilities.domain && <>
+            {['vless-tls', 'vless-ws', 'vless-xhttp-tls', 'trojan-tcp', 'trojan-ws', 'vmess-ws', 'naive', 'https-proxy', 'masque', 'vk-turn-vless'].includes(kind) && !capabilities.domain && <>
               <label>Домен сервера<input required value={form.domain || ''} onChange={field('domain')} placeholder="vpn.example.com" /></label>
               <label>Email для Let's Encrypt<input type="email" value={form.email || ''} onChange={field('email')} placeholder="admin@ваш-домен" /></label>
             </>}
@@ -421,7 +439,21 @@ export function XveiManagement({ id, capabilities, problem, services, request, h
           {dialog === 'monitor' && !output && <p>Проверить службы и подключения? XVEI применит настройки уведомлений и автоматического восстановления сервера.</p>}
           {dialog === 'monitor-init' && !output && <p>Создать файл /etc/xvei/monitor.json с настройками по умолчанию?</p>}
           {dialog === 'update-proxy' && !output && <p>Обновить {form.name} на этом сервере? Во время обновления возможен перерыв в работе службы.</p>}
-          {output && !profileOutput && <pre className="output">{output}</pre>}
+          {output && !profileOutput && !vkTurnProfile && <pre className="output">{output}</pre>}
+          {vkTurnProfile && <>
+            <p>Запустите клиент vk-turn-proxy этой командой и откройте конфигурацию в Xray.</p>
+            <pre className="output">{vkTurnProfile['command.txt']}</pre>
+            <button type="button" onClick={() => api.copy(vkTurnProfile['command.txt']).then(() => report('Команда скопирована', 'success')).catch(report)}>
+              <Copy size={15} />Копировать команду
+            </button>
+            <a href={'data:application/json;charset=utf-8,' + encodeURIComponent(vkTurnProfile['config.json'])}
+              download={owned[form.tag] + '.json'}>Скачать конфигурацию Xray</a>
+            {vkTurnProfile['wireguard.conf'] && <>
+              <a href={'data:text/plain;charset=utf-8,' + encodeURIComponent(vkTurnProfile['wireguard.conf'])}
+                download="wireguard.conf">Скачать профиль WireGuard</a>
+              <small>При импорте .conf исключите клиент vk-turn-proxy из маршрутизации WireGuard.</small>
+            </>}
+          </>}
           {profileOutput && <>
             {uniqueLinks.map(link => <section key={link} className="data-card">
               <strong>{link.split(':')[0].toUpperCase()} · ссылка</strong>
@@ -442,7 +474,9 @@ export function XveiManagement({ id, capabilities, problem, services, request, h
               </button>
             </details>}
           </>}
-          {dialog === 'inbound-links' && !output && <p>Будут показаны все данные доступа «{form.tag}». Передавайте каждому клиенту только его ссылку.</p>}
+          {dialog === 'inbound-links' && !output && <p>{vkTurnKinds.includes(owned[form.tag]) ?
+            'Профиль содержит данные доступа к подключению.' :
+            `Будут показаны все данные доступа «${form.tag}». Передавайте каждому клиенту только его ссылку.`}</p>}
           {realityExport && !output && <label>Публичный адрес сервера для ссылки
             <input value={form.host || ''} onChange={field('host')} placeholder="Автоматически по IP из XVEI" />
             <small>При NAT или другом адресе входа укажите внешний IP или домен. Проверьте адрес в ссылке перед отправкой.</small>
@@ -459,7 +493,7 @@ export function XveiManagement({ id, capabilities, problem, services, request, h
             <button type="button" onClick={() => { setDialog(null); setOutput(''); }}>{output ? 'Закрыть' : 'Отмена'}</button>
             {output && dialog === 'tunnel-config' && kind !== 'trusttunnel' &&
               <a href={'data:application/json;charset=utf-8,' + encodeURIComponent(output)} download={kind + '-' + form.client + '.json'}>Скачать JSON</a>}
-            {output ? !profileOutput && <button type="button" onClick={() => api.copy(output).then(() => report('Скопировано', 'success')).catch(report)}><Copy size={15} />{dialog === 'inbound-links' ? 'Копировать весь вывод' : 'Копировать'}</button> :
+            {output ? !profileOutput && !vkTurnProfile && <button type="button" onClick={() => api.copy(output).then(() => report('Скопировано', 'success')).catch(report)}><Copy size={15} />{dialog === 'inbound-links' ? 'Копировать весь вывод' : 'Копировать'}</button> :
               <button className={destructive ? 'danger' : 'primary'}>{busy ? 'Выполняется…' : reads.includes(dialog) ? 'Показать' : destructive ? titles[dialog] : 'Подтвердить'}</button>}
           </div>
         </fieldset>

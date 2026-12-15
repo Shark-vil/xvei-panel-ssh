@@ -5,7 +5,21 @@ import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import Markdown from 'react-markdown';
 import { realityLinks } from '../src/xray-links.mjs';
-import { runXvei, xveiCapabilities } from '../app/xvei.mjs';
+import { inboundArgs, runXvei, vkTurnArgs, xveiCapabilities } from '../app/xvei.mjs';
+import { inboundAvailable } from '../app/xvei-kinds.mjs';
+
+test('vk-turn-proxy actions use the selected CLI mode and validate call links', () => {
+  const dest = 'https://vk.com/call/join/test-call';
+  for (const mode of ['vless', 'wireguard']) {
+    const kind = 'vk-turn-' + mode;
+    assert.equal(inboundAvailable({}, kind), false);
+    assert.equal(inboundAvailable({ vkTurn: true }, kind), true);
+    assert.deepEqual(inboundArgs({ kind, dest }), ['add-inbound', kind, '--dest', dest]);
+    assert.deepEqual(vkTurnArgs('call', kind, dest), ['vk-turn-proxy', 'call', mode, dest, '--json']);
+    assert.deepEqual(vkTurnArgs('profile', kind), ['vk-turn-proxy', 'profile', mode, '--json']);
+    assert.throws(() => vkTurnArgs('call', kind, 'https://vk.com.example.org/call/join/test'));
+  }
+});
 
 function xveiSession(commands, response) {
   return { client: { exec(command, callback) {

@@ -2,12 +2,15 @@ import { createHash } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { checked, execute } from './ssh.mjs';
 import { inspectConfig } from './config.mjs';
+import { vkTurnServiceAction } from './xvei.mjs';
+import { vkTurnKinds } from './xvei-kinds.mjs';
 
 const applyScript = (await readFile(new URL('./apply.sh', import.meta.url), 'utf8')).replaceAll('\r\n', '\n');
 const maxConfigSize = 1024 * 1024;
 const serviceNames = {
   xray: 'Xray', xdns: 'XDNS', vaydns: 'DNSTT / VayDNS', hysteria: 'Hysteria 2', naive: 'NaïveProxy', turnable: 'Turnable',
   wireguard: 'WireGuard', amneziawg: 'AmneziaWG', 'wireguard-wss': 'WireGuard over WSS',
+  'vk-turn-vless': 'vk-turn-proxy · VLESS', 'vk-turn-wireguard': 'vk-turn-proxy · WireGuard',
   warp: 'Cloudflare WARP', tor: 'Tor'
 };
 const candidates = {
@@ -17,6 +20,8 @@ const candidates = {
   hysteria: ['hysteria-server.service', 'hysteria.service', 'hysteria2.service'],
   naive: ['naiveproxy.service', 'naive.service', 'caddy-naive.service', 'xvei-naive.service', 'caddy.service'],
   turnable: ['turnable.service'],
+  'vk-turn-vless': ['vk-turn-vless.service'],
+  'vk-turn-wireguard': ['vk-turn-wireguard.service'],
   tor: ['tor@default.service', 'tor.service']
 };
 
@@ -108,7 +113,7 @@ export async function discover(session) {
     .filter(line => line.includes('=')).map(line => [line.slice(0, line.indexOf('=')), unescapeSystemd(line.slice(line.indexOf('=') + 1))])))
     .filter(unit => unit.LoadState === 'loaded');
   const externalXray = units.some(unit => ['x-ui.service', '3x-ui.service'].includes(unit.Id));
-  const xveiState = await checked(session, 'for name in hysteria2 naive turnable; do [ ! -e "/var/lib/xvei/managed/$name" ] || printf "%s\n" "$name"; done; if [ -f /usr/local/etc/xray/xvei-state.json ] && command -v python3 >/dev/null; then python3 -c "$1"; fi',
+  const xveiState = await checked(session, 'for name in hysteria2 naive turnable vk-turn-vless vk-turn-wireguard; do [ ! -e "/var/lib/xvei/managed/$name" ] || printf "%s\n" "$name"; done; if [ -f /usr/local/etc/xray/xvei-state.json ] && command -v python3 >/dev/null; then python3 -c "$1"; fi',
     ['import json\ns=json.load(open("/usr/local/etc/xray/xvei-state.json"))\nprint("\\n".join(k for k in ("hysteria2", "naive", "turnable") if s.get(k)))'], { sudo: true });
   const generated = new Set(xveiState.trim().split(/\s+/));
   const result = [];
@@ -126,6 +131,10 @@ export async function discover(session) {
       const service = unitService(unit, kind, (kind === 'xray' && externalXray) || unit.Id.startsWith('xvei-') ||
         generated.has(kind === 'hysteria' ? 'hysteria2' : kind));
       service.controllable = !(kind === 'xray' && externalXray);
+      if (vkTurnKinds.includes(kind) && generated.has(kind)) {
+        service.managedVkTurn = true;
+        service.reason = 'Профиль и ссылка на звонок доступны во вкладке XVEI.';
+      }
       result.push(kind === 'tor' ? { ...service, file: '', readOnly: true, reason: '' } : service);
       if (kind === 'tor') break;
     }
@@ -206,7 +215,11 @@ export async function serviceAction(session, service, action, expectedState) {
   const state = await serviceState(session, service);
   if (expectedState !== undefined && expectedState !== state) throw new Error('Состояние службы изменилось. Проверьте обновлённый статус и повторите действие.');
   const command = service.runtime === 'systemd' ? 'systemctl' : 'docker';
-  await checked(session, '"$1" "$2" -- "$3"', [command, action, service.target], { sudo: true, timeout: 90000 });
+  if (service.managedVkTurn) {
+    await vkTurnServiceAction(session, action, service.kind);
+  } else {
+    await checked(session, '"$1" "$2" -- "$3"', [command, action, service.target], { sudo: true, timeout: 90000 });
+  }
   const after = await serviceState(session, service);
   if (action === 'stop' ? !['inactive', 'exited', 'dead', 'failed'].includes(after) : after !== 'active') {
     throw new Error('Действие завершилось, но состояние службы: ' + after + '. Проверьте журнал.');

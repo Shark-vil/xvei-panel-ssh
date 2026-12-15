@@ -1,17 +1,17 @@
 import { isIPv4 } from 'node:net';
 import { checked, execute } from './ssh.mjs';
 import { realityTarget } from './reality.mjs';
-import { dnsKinds, inboundAvailable } from './xvei-kinds.mjs';
+import { dnsKinds, inboundAvailable, vkTurnKinds } from './xvei-kinds.mjs';
 
 const modes = ['amneziawg', 'wireguard', 'wireguard-wss'];
 const tunnelKinds = ['anytls', 'trusttunnel', 'shadowtls', 'tuic'];
 const realityKinds = ['vless-tcp-reality', 'vless-xhttp-reality'];
 export const inboundKinds = ['vless-tls', 'vless-ws', ...realityKinds, 'vless-xhttp-tls', 'trojan-tcp', 'trojan-ws',
-  'vmess-ws', 'shadowsocks', 'hysteria2', 'naive', 'turnable', ...dnsKinds, 'socks-local', 'https-proxy', 'masque'];
-const optionalPorts = ['socks-local', 'https-proxy', 'masque'];
+  'vmess-ws', 'shadowsocks', 'hysteria2', 'naive', 'turnable', ...vkTurnKinds, ...dnsKinds, 'socks-local', 'https-proxy', 'masque'];
+const optionalPorts = ['socks-local', 'https-proxy', 'masque', ...vkTurnKinds];
 const portKinds = [...realityKinds, 'shadowsocks', 'hysteria2', 'naive', 'turnable'];
 const managedModes = ['hysteria2', 'naive', 'turnable'];
-export const domainKinds = ['vless-tls', 'vless-ws', 'vless-xhttp-tls', 'trojan-tcp', 'trojan-ws', 'vmess-ws', 'naive', 'https-proxy', 'masque'];
+export const domainKinds = ['vless-tls', 'vless-ws', 'vless-xhttp-tls', 'trojan-tcp', 'trojan-ws', 'vmess-ws', 'naive', 'https-proxy', 'masque', 'vk-turn-vless'];
 const launcher = 'for bin in /usr/local/bin/xvei /usr/bin/xvei; do [ ! -x "$bin" ] || break; done; [ -x "$bin" ] || exit 127; real=$(readlink -f -- "$bin") && [ -f "$(dirname -- "$real")/lib/common.sh" ] || { echo "Не найден lib/common.sh. Проверьте установку XVEI." >&2; exit 1; }; ';
 
 function command(session, args, mutation = false, timeout = mutation ? 1000000 : 25000, openFirewall = false) {
@@ -93,6 +93,7 @@ print(json.dumps({"domain": bool(s.get("domain")), "domainName": s.get("domain")
     socksLocal: help.includes('socks-local'), httpsProxy: help.includes('https-proxy'),
     masque: /\bhttps-proxy masque vaydns\b/.test(help),
     wireguard: help.includes('<amneziawg|wireguard|wireguard-wss>'),
+    vkTurn: help.includes('xvei vk-turn-proxy update'),
     checkUpdates: /\bxvei check-updates\s/.test(help), proxyUpdates: /\bxvei update-proxy\s/.test(help),
     vpnRouting: /\bxvei vpn route\s/.test(help), tunnels: /^  xvei tunnel list$/m.test(help) };
 }
@@ -110,6 +111,36 @@ function port(input) {
   if (!/^\d{1,5}$/.test(input ?? '') || Number(input) < 1 || Number(input) > 65535) throw new Error('Введите порт 1–65535.');
   return String(Number(input));
 }
+function callLink(input) {
+  const link = value(input, 1024);
+  if (!/^https:\/\/(?:vk\.com|vk\.ru)\/call\/join\/[a-zA-Z0-9_-]{4,256}\/?(?:\?[^\s#]*)?(?:#[^\s]*)?$/.test(link)) {
+    throw new Error('Вставьте ссылку на звонок вида https://vk.com/call/join/…');
+  }
+  return link;
+}
+
+export function vkTurnArgs(action, kind, link) {
+  if (!['profile', 'call', 'start', 'stop', 'restart'].includes(action) || !vkTurnKinds.includes(kind))
+    throw new Error('Неизвестный режим vk-turn-proxy.');
+  const args = ['vk-turn-proxy', action, kind.slice('vk-turn-'.length)];
+  if (action === 'call') args.push(callLink(link));
+  if (action === 'profile' || action === 'call') args.push('--json');
+  return args;
+}
+
+async function vkTurnProfile(session, args, mutation = false) {
+  const output = await command(session, args, mutation);
+  let profile;
+  try { profile = JSON.parse(output); }
+  catch { throw new Error('Сервер вернул некорректный профиль vk-turn-proxy.'); }
+  if (typeof profile?.['command.txt'] !== 'string' || typeof profile?.['config.json'] !== 'string')
+    throw new Error('Сервер вернул неполный профиль vk-turn-proxy.');
+  return output;
+}
+
+export function vkTurnServiceAction(session, action, kind) {
+  return command(session, vkTurnArgs(action, kind), true, 90000);
+}
 function ipv4(input) {
   const address = value(input);
   if (!/^\d{1,3}(?:\.\d{1,3}){3}$/.test(address) || address.split('.').some(part => Number(part) > 255))
@@ -126,6 +157,7 @@ export function inboundArgs(form) {
   if (optionalPorts.includes(kind) && form.port) args.push('--port', port(form.port));
   if (realityKinds.includes(kind)) args.push('--dest', realityTarget(form.dest).target);
   if (kind === 'turnable') args.push('--dest', value(form.dest, 1024));
+  if (vkTurnKinds.includes(kind)) args.push('--dest', callLink(form.dest));
   if (kind === 'shadowsocks') args.push('--method', value(form.method, 64));
   if (managedModes.includes(kind)) {
     if (!['xray', 'native'].includes(form.mode)) throw new Error('Выберите режим маршрутизации.');
@@ -267,6 +299,9 @@ export async function runXvei(session, action, form = {}) {
   }
   if (action === 'monitor-init' && capabilities.monitor) return command(session, ['monitor', 'init'], true);
   if (action === 'check-updates' && capabilities.checkUpdates) return command(session, ['check-updates'], true);
+  if (action === 'vk-turn-update' && capabilities.vkTurn) return command(session, ['vk-turn-proxy', 'update'], true);
+  if (action === 'vk-turn-call' && capabilities.vkTurn && managed)
+    return vkTurnProfile(session, vkTurnArgs('call', capabilities.owned[form.tag], form.dest), true);
   if (action === 'update-proxy' && capabilities.proxyUpdates && ['warp', 'tor'].includes(form.kind)) {
     return command(session, ['update-proxy', form.kind], true);
   }
@@ -303,6 +338,7 @@ export async function runXvei(session, action, form = {}) {
     if (!capabilities.inbound || !(managed || action === 'inbound-links' && clientInbound)) throw new Error('Подключение не принадлежит XVEI.');
     if (action === 'inbound-links') {
       const kind = capabilities.owned[form.tag];
+      if (vkTurnKinds.includes(kind)) return vkTurnProfile(session, vkTurnArgs('profile', kind));
       if (capabilities.edited?.includes(kind) && !capabilities.installedEndpoints) {
         throw new Error('Конфигурация изменена вручную. Обновите XVEI на сервере для получения актуальной ссылки.');
       }

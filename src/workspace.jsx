@@ -16,6 +16,7 @@ const api = window.panel;
 const Editor = lazy(() => import('./editor.jsx').then(module => ({ default: module.Editor })));
 const Terminal = lazy(() => import('./terminal.jsx').then(module => ({ default: module.Terminal })));
 const icons = { xray: Network, xdns: Cable, vaydns: Cable, hysteria: Waves, naive: Network, turnable: CircleEllipsis,
+  'vk-turn-vless': CircleEllipsis, 'vk-turn-wireguard': CircleEllipsis,
   wireguard: Cable, amneziawg: Cable, 'wireguard-wss': Cable, warp: Waves, tor: Network };
 const statuses = { active: 'Работает', inactive: 'Остановлена', failed: 'Ошибка', activating: 'Запуск', deactivating: 'Остановка',
   missing: 'Недоступна', running: 'Работает', exited: 'Остановлена', created: 'Создана', restarting: 'Перезапуск', dead: 'Ошибка', paused: 'Приостановлена' };
